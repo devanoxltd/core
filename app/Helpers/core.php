@@ -47,6 +47,12 @@ if (! function_exists('Devanox\Core\Helpers\isLicenseValid')) {
      */
     function isLicenseValid(?string $module = null): bool
     {
+        $graceDays = config('core.license.offline_grace_days');
+
+        if (is_int($graceDays) && $graceDays > 0) {
+            return License::isValidLicense($module);
+        }
+
         $cacheKey = $module ? 'license.valid.' . $module : 'license.valid.core';
 
         return Cache::remember($cacheKey, now()->addMinutes(30), fn (): bool => License::isValidLicense($module));

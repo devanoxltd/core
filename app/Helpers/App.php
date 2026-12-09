@@ -7,6 +7,7 @@ namespace Devanox\Core\Helpers;
 use Devanox\Core\Models\License;
 use Exception;
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
 
 final class App
@@ -16,7 +17,7 @@ final class App
      *
      * @throws Exception
      */
-    public static function verifyLicense(string $licenseKey, ?int $moduleId = null): array
+    public static function verifyLicense(string $licenseKey, int|string|null $moduleId = null): array
     {
         $verifyUrl = config('core.url.server');
 
@@ -81,6 +82,7 @@ final class App
             'status' => $data->status ?? 'valid',
             'last_checked_at' => now(),
         ])->save();
+        Cache::forget($moduleName !== null ? 'license.valid.' . $moduleName : 'license.valid.core');
 
         return [$license, $responseData];
     }

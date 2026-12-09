@@ -58,6 +58,13 @@ final class License extends Model
      */
     public function isValid(): bool
     {
+        $graceDays = config('core.license.offline_grace_days');
+
+        if (is_int($graceDays) && $graceDays > 0
+            && ($this->last_checked_at === null || $this->last_checked_at->lte(now()->subDays($graceDays)))) {
+            return false;
+        }
+
         return ! empty($this->key)
             && $this->status !== 'invalid'
             && $this->purchase_at !== null
