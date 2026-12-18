@@ -18,5 +18,9 @@ interface Module
      */
     public function permissions(): array;
 
+    public function isDefault(): bool;
+
+    public function isCentralOnly(): bool;
+
     public function parent(): ?self;
 }
