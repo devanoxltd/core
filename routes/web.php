@@ -10,4 +10,4 @@ if (! isAppInstalled()) {
     Route::view('install', 'core::install')->name('install');
 }
 
-Route::view('license', 'core::license')->name('license');
+Route::view('license/verify', 'core::license')->name('license.verify');

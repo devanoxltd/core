@@ -115,7 +115,7 @@ it('redirects to license route when app is installed but not licensed', function
         $response = (new LicenseMiddleware)->handle($request, fn (): Response => new Response('OK'));
 
         expect($response->isRedirect())->toBeTrue()
-            ->and($response->headers->get('Location'))->toContain('license');
+            ->and($response->headers->get('Location'))->toBe(route('devanox.license.verify'));
     });
 });
 
@@ -140,7 +140,7 @@ it('redirects to license route when installed but license invalid', function ():
         $response = (new LicenseMiddleware)->handle($request, fn (): Response => new Response('OK'));
 
         expect($response->isRedirect())->toBeTrue()
-            ->and($response->headers->get('Location'))->toContain('license');
+            ->and($response->headers->get('Location'))->toBe(route('devanox.license.verify'));
     });
 });
 
@@ -157,14 +157,27 @@ it('returns json forbidden when api request and license invalid', function (): v
     });
 });
 
-it('allows license route when installed but license invalid', function (): void {
+it('allows license verify route when installed but license invalid', function (): void {
+    markAppInstalled();
+    License::query()->create(['key' => 'invalid-license', 'status' => 'invalid', 'purchase_at' => now(), 'support_until' => now()->addYear()]);
+
+    withNonTestingEnvironment(function (): void {
+        $request = Request::create(route('devanox.license.verify', absolute: false));
+        $response = (new LicenseMiddleware)->handle($request, fn (): Response => new Response('license page'));
+
+        expect($response->getContent())->toBe('license page');
+    });
+});
+
+it('redirects license path when installed but license invalid', function (): void {
     markAppInstalled();
     License::query()->create(['key' => 'invalid-license', 'status' => 'invalid', 'purchase_at' => now(), 'support_until' => now()->addYear()]);
 
     withNonTestingEnvironment(function (): void {
         $request = Request::create('/license');
-        $response = (new LicenseMiddleware)->handle($request, fn (): Response => new Response('license page'));
+        $response = (new LicenseMiddleware)->handle($request, fn (): Response => new Response('license management'));
 
-        expect($response->getContent())->toBe('license page');
+        expect($response->isRedirect())->toBeTrue()
+            ->and($response->headers->get('Location'))->toBe(route('devanox.license.verify'));
     });
 });

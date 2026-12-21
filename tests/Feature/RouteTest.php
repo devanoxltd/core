@@ -26,9 +26,9 @@ it('registers install route when not installed', function (): void {
 });
 
 it('registers license route', function (): void {
-    expect(Route::has('devanox.license'))->toBeTrue();
+    expect(Route::has('devanox.license.verify'))->toBeTrue();
 
-    $this->get('/license')->assertOk()->assertViewIs('core::license');
+    $this->get('/license/verify')->assertOk()->assertViewIs('core::license');
 });
 
 it('loads workbench welcome page', function (): void {
