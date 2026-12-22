@@ -91,6 +91,7 @@ it('can run migrations', function (): void {
         ->assertDispatched('stepReady', step: 'migrations');
 
     // Reset
+    InstallerInfo::remove();
     InstallerInfo::setStatus(InstallerInfo::DB_CONFIGURED);
 
     // Register fake app:install command

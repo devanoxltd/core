@@ -54,6 +54,57 @@ it('sets and gets status', function (): void {
         ->and(InstallerInfo::getTimestamp(InstallerInfo::DB_CONFIGURED))->not->toBeNull();
 });
 
+it('does not duplicate status log entry when status is unchanged', function (): void {
+    InstallerInfo::setStatus(InstallerInfo::MIGRATING);
+    $firstTimestamp = InstallerInfo::getTimestamp(InstallerInfo::MIGRATING);
+
+    $this->travel(5)->seconds();
+
+    InstallerInfo::setStatus(InstallerInfo::MIGRATING);
+
+    expect(InstallerInfo::getStatus())->toBe(InstallerInfo::MIGRATING)
+        ->and(InstallerInfo::getTimestamp(InstallerInfo::MIGRATING))->toBe($firstTimestamp)
+        ->and(InstallerInfo::getLogs())->toHaveCount(1);
+});
+
+it('blocks invalid backward status transitions while allowing step retries', function (): void {
+    InstallerInfo::setStatus(InstallerInfo::DB_CONFIGURED);
+    InstallerInfo::setStatus(InstallerInfo::DB_CONFIGURING);
+    expect(InstallerInfo::getStatus())->toBe(InstallerInfo::DB_CONFIGURING);
+
+    InstallerInfo::setStatus(InstallerInfo::DB_CONFIGURED);
+    InstallerInfo::setStatus(InstallerInfo::MIGRATING);
+    InstallerInfo::setStatus(InstallerInfo::DB_CONFIGURED);
+    expect(InstallerInfo::getStatus())->toBe(InstallerInfo::DB_CONFIGURED);
+
+    InstallerInfo::setStatus(InstallerInfo::MIGRATING);
+    InstallerInfo::setStatus(InstallerInfo::MIGRATED);
+    $logsBeforeBlocked = InstallerInfo::getLogs();
+
+    InstallerInfo::setStatus(InstallerInfo::MIGRATING);
+    InstallerInfo::setStatus(InstallerInfo::DB_CONFIGURED);
+    InstallerInfo::setStatus(InstallerInfo::REQUIREMENTS_CHECKING);
+
+    expect(InstallerInfo::getStatus())->toBe(InstallerInfo::MIGRATED)
+        ->and(InstallerInfo::getLogs())->toBe($logsBeforeBlocked);
+
+    InstallerInfo::setStatus(InstallerInfo::COMPLETED);
+    InstallerInfo::setStatus(InstallerInfo::ERROR);
+    InstallerInfo::setStatus(InstallerInfo::MIGRATING);
+
+    expect(InstallerInfo::getStatus())->toBe(InstallerInfo::COMPLETED);
+});
+
+it('allows error, failed, and custom status transitions before completion', function (): void {
+    InstallerInfo::setStatus(InstallerInfo::MIGRATING);
+    InstallerInfo::setStatus(InstallerInfo::FAILED);
+    InstallerInfo::setStatus(InstallerInfo::DB_CONFIGURED);
+    InstallerInfo::setStatus('custom_stage');
+    InstallerInfo::setStatus(InstallerInfo::MIGRATED);
+
+    expect(InstallerInfo::getStatus())->toBe(InstallerInfo::MIGRATED);
+});
+
 it('sets error and retrieves message', function (): void {
     InstallerInfo::setError('Something went wrong');
 

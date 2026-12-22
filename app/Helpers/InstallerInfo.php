@@ -45,6 +45,37 @@ final class InstallerInfo
     public const string FAILED = 'failed';
 
     /**
+     * Ordered progression of standard installation stages.
+     *
+     * @var array<string, int>
+     */
+    private const array STATUS_ORDER = [
+        self::NOT_STARTED => 0,
+        self::REQUIREMENTS_CHECKING => 1,
+        self::REQUIREMENTS_PASSED => 2,
+        self::PERMISSIONS_CHECKING => 3,
+        self::PERMISSIONS_PASSED => 4,
+        self::DB_CONFIGURING => 5,
+        self::DB_CONFIGURED => 6,
+        self::MIGRATING => 7,
+        self::MIGRATED => 8,
+        self::ADMIN_CREATING => 9,
+        self::ADMIN_CREATED => 10,
+        self::FINALIZING => 11,
+        self::COMPLETED => 12,
+    ];
+
+    /**
+     * Backward transitions permitted when editing or retrying an active step.
+     *
+     * @var array<string, array<int, string>>
+     */
+    private const array ALLOWED_REGRESSIONS = [
+        self::DB_CONFIGURED => [self::DB_CONFIGURING],
+        self::MIGRATING => [self::DB_CONFIGURED],
+    ];
+
+    /**
      * Get the path to the installation information file.
      */
     public static function filePath(): string
@@ -161,6 +192,15 @@ final class InstallerInfo
      */
     public static function setStatus(string $status): Fluent
     {
+        $data = self::data();
+
+        /** @var string|null $currentStatus */
+        $currentStatus = $data->get('status');
+
+        if (! self::canTransition($currentStatus, $status)) {
+            return $data;
+        }
+
         return self::update(function (Fluent $data) use ($status): void {
             $data->set('status', $status);
             $data->set($status . '_at', now()->toDateTimeString());
@@ -274,6 +314,37 @@ final class InstallerInfo
         if (File::exists($installFile)) {
             File::delete($installFile);
         }
+    }
+
+    /**
+     * Determine whether transitioning between two installation statuses is allowed.
+     */
+    private static function canTransition(?string $from, string $to): bool
+    {
+        if ($from === null) {
+            return true;
+        }
+
+        if ($from === $to || $from === self::COMPLETED) {
+            return false;
+        }
+
+        if (in_array($from, [self::ERROR, self::FAILED], true) || in_array($to, [self::ERROR, self::FAILED], true)) {
+            return true;
+        }
+
+        $fromOrder = self::STATUS_ORDER[$from] ?? null;
+        $toOrder = self::STATUS_ORDER[$to] ?? null;
+
+        if ($fromOrder === null || $toOrder === null) {
+            return true;
+        }
+
+        if ($toOrder > $fromOrder) {
+            return true;
+        }
+
+        return in_array($to, self::ALLOWED_REGRESSIONS[$from] ?? [], true);
     }
 
     /**

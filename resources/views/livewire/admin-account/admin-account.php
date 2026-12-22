@@ -20,8 +20,6 @@ new class extends Component
     {
         $isAlreadyCreated = InstallerInfo::getStatus() === InstallerInfo::ADMIN_CREATED;
 
-        InstallerInfo::setStatus(InstallerInfo::ADMIN_CREATING);
-
         $this->userAccount->username = 'admin';
         $this->userAccount->email = 'admin@' . request()->host();
 
@@ -34,7 +32,6 @@ new class extends Component
             if ($isAlreadyCreated) {
                 $this->isCreated = true;
                 $this->dispatch('stepReady', step: 'admin')->to('core::install');
-                InstallerInfo::setStatus(InstallerInfo::ADMIN_CREATED);
 
                 return;
             }
@@ -43,6 +40,8 @@ new class extends Component
             $this->userAccount->userId = $user->getKey();
             $this->userAccount->username = (string) $user->getAttribute('name');
         }
+
+        InstallerInfo::setStatus(InstallerInfo::ADMIN_CREATING);
     }
 
     public function submit(): void
