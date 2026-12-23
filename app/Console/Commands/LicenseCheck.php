@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Devanox\Core\Console\Commands;
 
 use Devanox\Core\Models\License;
+use Devanox\Core\Support\LicenseConfig;
 use Devanox\Core\Support\Module;
 use Illuminate\Console\Attributes\Description;
 use Illuminate\Console\Attributes\Signature;
@@ -74,20 +75,12 @@ final class LicenseCheck extends Command
      */
     private function checkLicenseStatus(License $license): bool
     {
-        $verifyUrl = config('core.url.server');
-
-        if (! is_string($verifyUrl)) {
-            error(__('core::app.exception.server_url'));
-
-            return false;
-        }
-
-        $verifyUrl = mb_rtrim($verifyUrl, '/') . '/api/purchase/verify';
+        $verifyUrl = LicenseConfig::serverUrl() . '/api/license/verify';
 
         try {
             $appUrl = config('app.url');
             $parsedHost = is_string($appUrl) ? parse_url($appUrl, PHP_URL_HOST) : null;
-            $domain = $license->domain ?? $parsedHost ?? request()->getHost();
+            $domain = is_string($parsedHost) && $parsedHost !== '' ? $parsedHost : request()->getHost();
             $moduleId = null;
 
             if ($license->is_module) {
@@ -108,8 +101,8 @@ final class LicenseCheck extends Command
                     'application_id' => config('app.id'),
                     'module_id' => $moduleId,
                     'domain' => $domain,
-                    'ip' => $license->ip ?? request()->server('SERVER_ADDR') ?? request()->ip(),
                     'version' => config('app.version', '1.0.0'),
+                    'include_offline_token' => true,
                 ]);
 
             // Don't invalidate if the server is just down
@@ -133,7 +126,7 @@ final class LicenseCheck extends Command
                 return false;
             }
 
-            /** @var object{data: object{status?: string, purchase_code?: string, type?: string, purchase_at?: string, support_until?: string}}|null $responseObj */
+            /** @var object{data: object{status?: string, purchase_code?: string|null, type?: string, purchase_at?: string|null, support_until?: string|null, expires_at?: string|null, grace_until?: string|null, offline_token?: object{token?: string}|null}}|null $responseObj */
             $responseObj = $response->object();
             $data = is_object($responseObj) && property_exists($responseObj, 'data') ? $responseObj->data : null;
 
@@ -143,12 +136,22 @@ final class LicenseCheck extends Command
                 return false;
             }
 
+            $offlineToken = property_exists($data, 'offline_token')
+                && is_object($data->offline_token)
+                && is_string($data->offline_token->token ?? null)
+                && $data->offline_token->token !== ''
+                ? $data->offline_token->token
+                : null;
+
             $license->update([
                 'status' => $data->status ?? 'valid',
                 'purchase_code' => $data->purchase_code ?? $license->purchase_code,
                 'type' => $data->type ?? $license->type,
                 'purchase_at' => $data->purchase_at ?? $license->purchase_at,
-                'support_until' => $data->support_until ?? $license->support_until,
+                'support_until' => property_exists($data, 'support_until') ? $data->support_until : $license->support_until,
+                'expires_at' => property_exists($data, 'expires_at') ? $data->expires_at : $license->expires_at,
+                'grace_until' => property_exists($data, 'grace_until') ? $data->grace_until : $license->grace_until,
+                'signature' => $offlineToken ?? $license->signature,
                 'last_checked_at' => now(),
             ]);
             Cache::forget($license->is_module ? 'license.valid.' . $license->module_name : 'license.valid.core');

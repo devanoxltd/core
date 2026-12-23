@@ -130,21 +130,6 @@ return [
     ],
     /*
     |--------------------------------------------------------------------------
-    | License Activation URL
-    |--------------------------------------------------------------------------
-    |
-    | This is the URL used for application updates and license activation.
-    |
-    */
-
-    'url' => [
-        'server' => 'https://devanox-activate.test', // TODO: update this URL to your production URL https://devanox.com
-    ],
-    'license' => [
-        'offline_grace_days' => 1,
-    ],
-    /*
-    |--------------------------------------------------------------------------
     | Module Path
     |--------------------------------------------------------------------------
     |

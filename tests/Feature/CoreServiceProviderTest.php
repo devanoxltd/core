@@ -6,6 +6,7 @@ use Devanox\Core\Core;
 use Devanox\Core\Http\Middleware\InstallApp;
 use Devanox\Core\Http\Middleware\License;
 use Devanox\Core\Providers\CoreServiceProvider;
+use Devanox\Core\Support\LicenseConfig;
 use Devanox\Core\Support\Tenancy;
 use Illuminate\Contracts\Http\Kernel;
 use Illuminate\Support\Facades\Artisan;
@@ -19,9 +20,12 @@ it('returns the same core instance from the container', function (): void {
     expect(resolve(Core::class))->toBe(resolve(Core::class));
 });
 
-it('merges the package config', function (): void {
-    expect(config('core.php'))->toBe('8.5.0');
-    expect(config('core.url.server'))->toBe('https://devanox-activate.test');
+it('merges the package config and keeps licensing config read-only', function (): void {
+    expect(config('core.php'))->toBe('8.5.0')
+        ->and(config('core.url.server'))->toBeNull()
+        ->and(config('core.license'))->toBeNull()
+        ->and(LicenseConfig::serverUrl())->toBe('https://devanox-activate.test')
+        ->and(LicenseConfig::offlineGraceDays())->toBe(1);
 });
 
 it('loads the package translations', function (): void {

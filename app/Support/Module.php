@@ -292,14 +292,7 @@ final class Module
             return null;
         }
 
-        $registeredServerUrl = config('core.url.server');
-
-        if (! $registeredServerUrl) {
-            return null;
-        }
-
-        /** @var string $registeredServerUrl */
-        $registeredServerUrl .= '/api/module/is-registered-for-app';
+        $registeredServerUrl = LicenseConfig::serverUrl() . '/api/module/is-registered-for-app';
 
         try {
             $response = Http::acceptJson()->post($registeredServerUrl, [

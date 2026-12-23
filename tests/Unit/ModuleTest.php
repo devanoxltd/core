@@ -188,7 +188,7 @@ it('gets module info and collection', function (): void {
 
 it('checks registration for app', function (): void {
     createFakeModule('RegModule', ['id' => 'reg-module', 'version' => '1.0']);
-    config(['core.url.server' => 'https://devanox.test', 'app.id' => 'test-app', 'app.version' => '1.0.0']);
+    config(['app.id' => 'test-app', 'app.version' => '1.0.0']);
 
     Http::fake([
         '*/api/module/is-registered-for-app' => Http::response(['status' => 'success'], 200),
@@ -204,15 +204,8 @@ it('returns null when checking registration for app without id', function (): vo
     expect(Module::isRegisterForApp('NoIdModule'))->toBeNull();
 });
 
-it('returns null when server url is not set', function (): void {
-    createFakeModule('RegModule', ['id' => 'reg-module']);
-    config(['core.url.server' => null]);
-    expect(Module::isRegisterForApp('RegModule'))->toBeNull();
-});
-
 it('returns null when http request fails', function (): void {
     createFakeModule('RegModule', ['id' => 'reg-module']);
-    config(['core.url.server' => 'https://devanox.test']);
 
     Http::fake([
         '*/api/module/is-registered-for-app' => Http::response([], 500),
@@ -223,7 +216,6 @@ it('returns null when http request fails', function (): void {
 
 it('returns null on http exception', function (): void {
     createFakeModule('RegModule', ['id' => 'reg-module']);
-    config(['core.url.server' => 'https://devanox.test']);
 
     Http::fake([
         '*/api/module/is-registered-for-app' => function (): void {

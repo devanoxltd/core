@@ -55,15 +55,69 @@ it('invalidates a license without purchase date', function (): void {
     expect($license->isValid())->toBeFalse();
 });
 
-it('invalidates a license without support date', function (): void {
+it('allows a license without support date', function (): void {
     $license = new License([
         'key' => 'no-support-key',
         'status' => 'valid',
         'purchase_at' => now(),
         'support_until' => null,
+        'last_checked_at' => now(),
     ]);
 
-    expect($license->isValid())->toBeFalse();
+    expect($license->isValid())->toBeTrue()
+        ->and($license->hasActiveSupport())->toBeFalse();
+});
+
+it('invalidates an expired license and honors grace_until', function (): void {
+    $expired = new License([
+        'key' => 'expired-license-key',
+        'status' => 'valid',
+        'purchase_at' => now()->subYear(),
+        'expires_at' => now()->subDay(),
+        'last_checked_at' => now(),
+    ]);
+
+    $inGrace = new License([
+        'key' => 'grace-license-key',
+        'status' => 'valid',
+        'purchase_at' => now()->subYear(),
+        'expires_at' => now()->subDay(),
+        'grace_until' => now()->addDays(3),
+        'last_checked_at' => now(),
+    ]);
+
+    expect($expired->isValid())->toBeFalse()
+        ->and($inGrace->isValid())->toBeTrue();
+});
+
+it('ignores runtime config overrides for offline grace days and public key', function (): void {
+    $keypair = sodium_crypto_sign_keypair();
+    $publicKey = base64_encode(sodium_crypto_sign_publickey($keypair));
+
+    config([
+        'core.license.offline_grace_days' => 999,
+        'core.license.public_key' => $publicKey,
+        'core.license.key_id' => 'test-kid-1',
+    ]);
+
+    $stale = new License([
+        'key' => 'stale-key',
+        'status' => 'valid',
+        'purchase_at' => now()->subMonth(),
+        'last_checked_at' => now()->subDays(2),
+        'signature' => 'invalid.token.sig',
+    ]);
+
+    $fresh = new License([
+        'key' => 'fresh-key',
+        'status' => 'valid',
+        'purchase_at' => now()->subMonth(),
+        'last_checked_at' => now()->subHours(12),
+        'signature' => 'invalid.token.sig',
+    ]);
+
+    expect($stale->isValid())->toBeFalse()
+        ->and($fresh->isValid())->toBeTrue();
 });
 
 it('detects expired support', function (): void {

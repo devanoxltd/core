@@ -94,6 +94,18 @@
                         @endif
                     </x-ui.data.table.td>
                 </x-ui.data.table.tr>
+                @if ($license->expires_at)
+                    <x-ui.data.table.tr>
+                        <x-ui.data.table.td class="">@lang('core::app.about.license.expires_at')</x-ui.data.table.td>
+                        <x-ui.data.table.td class="text-right">
+                            {{ $license->expires_at->format('Y-m-d') }}
+                            ({{ $license->expires_at->diffForHumans() }})
+                            @if ($license->expires_at->isPast())
+                                <span class="text-red-500">@lang('core::app.about.license.expired')</span>
+                            @endif
+                        </x-ui.data.table.td>
+                    </x-ui.data.table.tr>
+                @endif
                 <x-ui.data.table.tr>
                     <x-ui.data.table.td class="">@lang('core::app.about.license.type')</x-ui.data.table.td>
                     <x-ui.data.table.td class="text-right"> {{ $license->type }} </x-ui.data.table.td>

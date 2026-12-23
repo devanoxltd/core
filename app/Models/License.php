@@ -4,6 +4,9 @@ declare(strict_types=1);
 
 namespace Devanox\Core\Models;
 
+use Devanox\Core\Helpers\App;
+use Devanox\Core\Support\LicenseConfig;
+use Devanox\Core\Support\Module;
 use Devanox\Core\Traits\Models\CentralConnection;
 use Illuminate\Database\Eloquent\Attributes\Guarded;
 use Illuminate\Database\Eloquent\Attributes\Scope;
@@ -20,6 +23,8 @@ use Illuminate\Support\Carbon;
  * @property string $type
  * @property Carbon|null $purchase_at
  * @property Carbon|null $support_until
+ * @property Carbon|null $expires_at
+ * @property Carbon|null $grace_until
  * @property bool $update_notification
  * @property bool $is_module
  * @property string|null $module_name
@@ -58,17 +63,43 @@ final class License extends Model
      */
     public function isValid(): bool
     {
-        $graceDays = config('core.license.offline_grace_days');
-
-        if (is_int($graceDays) && $graceDays > 0
-            && ($this->last_checked_at === null || $this->last_checked_at->lte(now()->subDays($graceDays)))) {
+        if (empty($this->key) || $this->status === 'invalid' || $this->purchase_at === null) {
             return false;
         }
 
-        return ! empty($this->key)
-            && $this->status !== 'invalid'
-            && $this->purchase_at !== null
-            && $this->support_until !== null;
+        $hardExpiry = $this->grace_until ?? $this->expires_at;
+
+        if ($hardExpiry !== null && $hardExpiry->isPast()) {
+            return false;
+        }
+
+        $publicKey = LicenseConfig::publicKey();
+
+        if (is_string($this->signature) && $this->signature !== '' && $publicKey !== null && $publicKey !== '') {
+            $appId = config('app.id');
+            $expectedProduct = is_string($appId) || is_int($appId) ? (string) $appId : null;
+            $expectedModule = null;
+
+            if ($this->is_module && is_string($this->module_name) && $this->module_name !== '') {
+                $moduleId = Module::config($this->module_name)['id'] ?? null;
+                $expectedModule = is_string($moduleId) || is_int($moduleId) ? (string) $moduleId : null;
+            }
+
+            $appUrl = config('app.url');
+            $parsedHost = is_string($appUrl) ? parse_url($appUrl, PHP_URL_HOST) : null;
+            $expectedDomain = is_string($parsedHost) && $parsedHost !== '' ? $parsedHost : null;
+
+            return App::verifyOfflineToken(
+                $this->signature,
+                expectedProduct: $expectedProduct,
+                expectedModule: $expectedModule,
+                expectedDomain: $expectedDomain,
+            ) !== null;
+        }
+
+        $graceDays = LicenseConfig::offlineGraceDays();
+
+        return $graceDays <= 0 || ($this->last_checked_at !== null && $this->last_checked_at->gt(now()->subDays($graceDays)));
     }
 
     /**
@@ -92,6 +123,8 @@ final class License extends Model
             'type' => 'string',
             'purchase_at' => 'datetime',
             'support_until' => 'datetime',
+            'expires_at' => 'datetime',
+            'grace_until' => 'datetime',
             'update_notification' => 'boolean',
             'is_module' => 'boolean',
             'module_name' => 'string',

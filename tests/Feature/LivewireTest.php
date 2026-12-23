@@ -73,8 +73,6 @@ it('renders license livewire component', function (): void {
 });
 
 it('activates license via livewire component', function (): void {
-    config(['core.url.server' => 'https://devanox.test']);
-
     Http::fake([
         '*' => Http::response(json_encode([
             'status' => 'success',
@@ -98,8 +96,6 @@ it('activates license via livewire component', function (): void {
 });
 
 it('shows error on invalid license activation', function (): void {
-    config(['core.url.server' => 'https://devanox.test']);
-
     Http::fake([
         '*' => Http::response(json_encode([
             'status' => 'error',

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Devanox\Core\Helpers;
 
 use Devanox\Core\Models\License;
+use Devanox\Core\Support\LicenseConfig;
 use Devanox\Core\Support\Module;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Cache;
@@ -47,9 +48,9 @@ if (! function_exists('Devanox\Core\Helpers\isLicenseValid')) {
      */
     function isLicenseValid(?string $module = null): bool
     {
-        $graceDays = config('core.license.offline_grace_days');
+        $graceDays = LicenseConfig::offlineGraceDays();
 
-        if (is_int($graceDays) && $graceDays > 0) {
+        if ($graceDays > 0) {
             return License::isValidLicense($module);
         }
 

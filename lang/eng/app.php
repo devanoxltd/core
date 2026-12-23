@@ -5,7 +5,6 @@ declare(strict_types=1);
 return [
     'placeholder' => 'Core placeholder view.',
     'exception' => [
-        'server_url' => 'Server URL is not configured. Please set the server URL in the configuration file.',
         'error' => 'Something went wrong. Please try again. If the problem persists, please contact support.',
     ],
     'about' => [
@@ -22,6 +21,7 @@ return [
             'purchase_code' => 'Purchase Code',
             'purchase_at' => 'Purchase Date',
             'support_until' => 'Support Expire Date',
+            'expires_at' => 'License Expire Date',
             'type' => 'License Type',
             'expired' => 'Expired',
         ],

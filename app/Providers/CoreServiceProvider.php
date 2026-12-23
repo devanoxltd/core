@@ -26,6 +26,7 @@ use Devanox\Core\Http\Middleware\License;
 use Devanox\Core\Http\Middleware\PreventAccessFromCentralDomains;
 use Devanox\Core\Listeners\Tenant\Created as TenantCreatedListener;
 use Devanox\Core\Listeners\Tenant\DatabaseCreated as TenantDatabaseCreatedListener;
+use Devanox\Core\Support\LicenseConfig;
 use Devanox\Core\Support\Module;
 use Devanox\Core\Support\Tenancy;
 use Illuminate\Console\Scheduling\Schedule;
@@ -181,11 +182,7 @@ final class CoreServiceProvider extends ServiceProvider
             ->environments(['production'])
             ->runInBackground();
 
-        $serverUrl = config('core.url.server');
-
-        if (is_string($serverUrl)) {
-            $event->pingBefore($serverUrl);
-        }
+        $event->pingBefore(LicenseConfig::serverUrl() . '/api/license/health');
     }
 
     private function loads(): void

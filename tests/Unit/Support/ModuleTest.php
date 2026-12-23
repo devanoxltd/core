@@ -4,7 +4,9 @@ declare(strict_types=1);
 
 use Devanox\Core\Events\ModuleDisabled;
 use Devanox\Core\Events\ModuleEnabled;
+use Devanox\Core\Support\LicenseConfig;
 use Devanox\Core\Support\Module;
+use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Http;
@@ -172,8 +174,8 @@ it('returns correct path for components', function (): void {
         ->and(Module::forPath('unknown'))->toBe('');
 });
 
-it('checks app registration with server', function (): void {
-    config(['core.url.server' => 'https://devanox.test']);
+it('checks app registration with server ignoring config overrides', function (): void {
+    config(['core.url.server' => 'https://attacker.test']);
 
     Http::fake(fn () => Http::response(json_encode(['registered' => true]), 200, ['Content-Type' => 'application/json']));
 
@@ -183,11 +185,10 @@ it('checks app registration with server', function (): void {
 
     expect($result)->toBeObject()
         ->and($result->registered)->toBeTrue();
+    Http::assertSent(fn (Request $request): bool => $request->url() === LicenseConfig::serverUrl() . '/api/module/is-registered-for-app');
 });
 
 it('returns null when registration server fails', function (): void {
-    config(['core.url.server' => 'https://devanox.test']);
-
     Http::fake(fn () => Http::response(null, 500));
 
     createFakeModule('RegMod', ['id' => 'reg-id'], true);
@@ -195,17 +196,7 @@ it('returns null when registration server fails', function (): void {
     expect(Module::isRegisterForApp('RegMod'))->toBeNull();
 });
 
-it('returns null registration check without server url', function (): void {
-    config(['core.url.server' => null]);
-
-    createFakeModule('RegMod', ['id' => 'reg-id'], true);
-
-    expect(Module::isRegisterForApp('RegMod'))->toBeNull();
-});
-
 it('returns null registration check for invalid module', function (): void {
-    config(['core.url.server' => 'https://devanox.test']);
-
     createFakeModule('InvalidReg', ['version' => '1.0.0'], true);
 
     expect(Module::isRegisterForApp('InvalidReg'))->toBeNull();

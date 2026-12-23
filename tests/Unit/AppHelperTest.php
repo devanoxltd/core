@@ -4,22 +4,28 @@ declare(strict_types=1);
 
 use Devanox\Core\Helpers\App;
 use Devanox\Core\Models\License;
+use Devanox\Core\Support\LicenseConfig;
+use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Config;
 use Illuminate\Support\Facades\Http;
 
-beforeEach(function (): void {
-    Config::set('core.url.server', 'https://devanox-activate.test');
-});
+it('ignores runtime config overrides for the license server url', function (): void {
+    Config::set('core.url.server', 'https://attacker.example.test');
 
-it('throws exception if server url is empty', function (): void {
-    Config::set('core.url.server');
+    Http::fake([
+        LicenseConfig::serverUrl() . '/api/license/verify' => Http::response(json_encode([
+            'status' => 'success',
+            'data' => [
+                'id' => 'lic-immutable',
+                'status' => 'valid',
+                'purchase_at' => '2026-01-01',
+            ],
+        ]), 200, ['Content-Type' => 'application/json']),
+    ]);
 
-    expect(fn (): array => App::verifyLicense('valid-key'))
-        ->toThrow(Exception::class, __('core::app.exception.server_url'));
+    App::verifyLicense('lic-immutable');
 
-    Config::set('core.url.server', '');
-    expect(fn (): array => App::verifyLicense('valid-key'))
-        ->toThrow(Exception::class, __('core::app.exception.server_url'));
+    Http::assertSent(fn (Request $request): bool => $request->url() === LicenseConfig::serverUrl() . '/api/license/verify');
 });
 
 it('throws exception on http failure with json message', function (): void {

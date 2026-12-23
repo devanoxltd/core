@@ -5,12 +5,14 @@ declare(strict_types=1);
 use Devanox\Core\Console\Commands\MigrateCheck;
 use Devanox\Core\Models\License;
 use Devanox\Core\Models\Tenant;
+use Devanox\Core\Support\LicenseConfig;
 use Devanox\Core\Support\Module;
 use Illuminate\Database\ConnectionResolverInterface;
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Database\Migrations\DatabaseMigrationRepository;
 use Illuminate\Database\Migrations\Migrator;
 use Illuminate\Filesystem\Filesystem;
+use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
@@ -417,8 +419,6 @@ it('checks pending migrations', function (): void {
 });
 
 it('deletes garbage licenses during check', function (): void {
-    config(['core.url.server' => null]);
-
     DB::table('licenses')->insert([
         'key' => '',
         'status' => 'active',
@@ -430,7 +430,6 @@ it('deletes garbage licenses during check', function (): void {
 });
 
 it('checks license status successfully', function (): void {
-    config(['core.url.server' => 'https://devanox.test']);
     config(['app.version' => '1.0.0']);
 
     Http::fake([
@@ -457,8 +456,6 @@ it('checks license status successfully', function (): void {
 });
 
 it('skips recently checked licenses', function (): void {
-    config(['core.url.server' => 'https://devanox.test']);
-
     License::query()->create([
         'key' => 'recent-key',
         'status' => 'valid',
@@ -615,11 +612,22 @@ it('deletes garbage licenses', function (): void {
     assertCommandOutput('devanox:license-check', [], 0, ['Deleted 1 garbage license(s)']);
 });
 
-it('fails license check when server url is invalid', function (): void {
-    config(['core.url.server' => null]);
+it('ignores runtime server url config override during license check', function (): void {
+    config(['core.url.server' => 'https://attacker.example.test']);
     License::query()->create(['key' => 'valid-key', 'status' => 'valid', 'is_module' => false, 'module_name' => null]);
 
-    assertCommandOutput('devanox:license-check', [], 1, ['Server URL is not configured']);
+    Http::fake([
+        LicenseConfig::serverUrl() . '/api/license/verify' => Http::response([
+            'status' => 'success',
+            'data' => [
+                'status' => 'valid',
+                'purchase_at' => now()->subMonth()->toIso8601String(),
+            ],
+        ], 200),
+    ]);
+
+    assertCommandOutput('devanox:license-check', [], 0, ['checked successfully']);
+    Http::assertSent(fn (Request $request): bool => $request->url() === LicenseConfig::serverUrl() . '/api/license/verify');
 });
 
 it('invalidates license on empty data', function (): void {
