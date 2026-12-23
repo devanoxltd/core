@@ -400,17 +400,15 @@ it('reports migration table not found', function (): void {
 });
 
 it('reports pending migrations found', function (): void {
-    $migrationPath = database_path('migrations');
+    $migrationPath = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'migrate_check_' . bin2hex(random_bytes(6));
+    File::ensureDirectoryExists($migrationPath);
+    File::put($migrationPath . DIRECTORY_SEPARATOR . '2025_01_01_000000_fake_pending.php', '<?php return new class extends \Illuminate\Database\Migrations\Migration {};');
 
-    if (! is_dir($migrationPath)) {
-        mkdir($migrationPath, 0o755, true);
+    try {
+        assertCommandOutput('migrate:check', ['--path' => [$migrationPath], '--realpath' => true], 1, ['Pending']);
+    } finally {
+        File::deleteDirectory($migrationPath);
     }
-
-    File::put($migrationPath . '/2025_01_01_000000_fake_pending.php', '<?php return new class extends \Illuminate\Database\Migrations\Migration {};');
-
-    assertCommandOutput('migrate:check', ['--path' => 'database/migrations'], 1, ['Pending']);
-
-    File::delete($migrationPath . '/2025_01_01_000000_fake_pending.php');
 });
 
 it('checks pending migrations', function (): void {
