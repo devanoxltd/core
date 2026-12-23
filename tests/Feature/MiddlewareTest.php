@@ -121,7 +121,13 @@ it('redirects to license route when app is installed but not licensed', function
 
 it('lets requests through when license is valid', function (): void {
     markAppInstalled();
-    License::query()->create(['key' => 'valid-license', 'status' => 'valid', 'purchase_at' => now(), 'support_until' => now()->addYear()]);
+    License::query()->create([
+        'key' => 'valid-license',
+        'status' => 'valid',
+        'purchase_at' => now(),
+        'support_until' => now()->addYear(),
+        'last_checked_at' => now(),
+    ]);
 
     withNonTestingEnvironment(function (): void {
         $request = Request::create('/');

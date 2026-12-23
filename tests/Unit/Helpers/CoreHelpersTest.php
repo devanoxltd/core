@@ -74,20 +74,20 @@ it('returns disabled modules only', function (): void {
         ->and($disabled->firstWhere('name', 'DisabledBeta'))->not->toBeNull();
 });
 
-it('checks license validity with caching', function (): void {
+it('checks license validity without trusting stale cache during grace enforcement', function (): void {
     License::query()->create([
         'key' => 'core-key',
         'status' => 'valid',
         'purchase_at' => now(),
         'support_until' => now()->addYear(),
+        'last_checked_at' => now(),
         'is_module' => false,
     ]);
 
     expect(isLicenseValid())->toBeTrue();
-    expect(Cache::has('license.valid.core'))->toBeTrue();
 });
 
-it('returns cached license validity result', function (): void {
+it('ignores stale false cache when offline grace days are enforced', function (): void {
     Cache::put('license.valid.core', false, now()->addMinutes(30));
 
     expect(isLicenseValid())->toBeFalse();
@@ -99,6 +99,7 @@ it('checks module license validity', function (): void {
         'status' => 'valid',
         'purchase_at' => now(),
         'support_until' => now()->addYear(),
+        'last_checked_at' => now(),
         'is_module' => true,
         'module_name' => 'TestModule',
     ]);

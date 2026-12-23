@@ -5,10 +5,8 @@ declare(strict_types=1);
 namespace Devanox\Core\Helpers;
 
 use Devanox\Core\Models\License;
-use Devanox\Core\Support\LicenseConfig;
 use Devanox\Core\Support\Module;
 use Illuminate\Support\Collection;
-use Illuminate\Support\Facades\Cache;
 use stdClass;
 
 if (! function_exists('Devanox\Core\Helpers\isAppInstalled')) {
@@ -48,14 +46,6 @@ if (! function_exists('Devanox\Core\Helpers\isLicenseValid')) {
      */
     function isLicenseValid(?string $module = null): bool
     {
-        $graceDays = LicenseConfig::offlineGraceDays();
-
-        if ($graceDays > 0) {
-            return License::isValidLicense($module);
-        }
-
-        $cacheKey = $module ? 'license.valid.' . $module : 'license.valid.core';
-
-        return Cache::remember($cacheKey, now()->addMinutes(30), fn (): bool => License::isValidLicense($module));
+        return License::isValidLicense($module);
     }
 }

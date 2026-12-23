@@ -215,3 +215,49 @@ it('verifies offline tokens across active and previous rollover public keys and 
         ->and($verify->invoke(null, $wrongDomainToken, $newPublicKey, 'kid-new', $previousKeys, 'app-id', null, 'example.com'))->toBeNull()
         ->and($verify->invoke(null, 'invalid.token', $newPublicKey, 'kid-new', $previousKeys, 'app-id', null, 'example.com'))->toBeNull();
 });
+
+it('covers offline token validation edge cases and deactivate failure fallback', function (): void {
+    Http::fake(static fn () => throw new RuntimeException('network down'));
+    expect(App::deactivateLicenseKey('any-key'))->toBeFalse();
+
+    $pair = sodium_crypto_sign_keypair();
+    $secretKey = sodium_crypto_sign_secretkey($pair);
+    $publicKey = base64_encode(sodium_crypto_sign_publickey($pair));
+    $encode = static fn (string $raw): string => mb_rtrim(strtr(base64_encode($raw), '+/', '-_'), '=');
+    $sign = static function (array $header, string $rawPayload) use ($encode, $secretKey): string {
+        $input = $encode((string) json_encode($header, JSON_UNESCAPED_SLASHES)) . '.' . $encode($rawPayload);
+
+        return $input . '.' . $encode(sodium_crypto_sign_detached($input, $secretKey));
+    };
+
+    $verify = new ReflectionMethod(App::class, 'verifySignedTokenWithKeys');
+    $basePayload = [
+        'product' => 'app-id',
+        'module' => 'mod-a',
+        'domain' => 'example.com',
+        'status' => 'active',
+        'iat' => now()->timestamp,
+        'exp' => now()->addDay()->timestamp,
+    ];
+
+    $badBase64 = 'bad!.a.b';
+    $remainderOneBase64 = 'a.b.c';
+    $shortSig = $encode('{"alg":"EdDSA","typ":"CLV"}') . '.' . $encode('{}') . '.' . $encode('short');
+    $wrongAlg = $sign(['alg' => 'HS256', 'typ' => 'CLV'], (string) json_encode($basePayload));
+    $nonArrayPayload = $sign(['alg' => 'EdDSA', 'typ' => 'CLV', 'kid' => 'k1'], '"not-an-object"');
+    $futureIat = $sign(['alg' => 'EdDSA', 'typ' => 'CLV', 'kid' => 'k1'], (string) json_encode([...$basePayload, 'iat' => now()->addHour()->timestamp]));
+    $inactive = $sign(['alg' => 'EdDSA', 'typ' => 'CLV', 'kid' => 'k1'], (string) json_encode([...$basePayload, 'status' => 'suspended']));
+    $valid = $sign(['alg' => 'EdDSA', 'typ' => 'CLV', 'kid' => 'k1'], (string) json_encode($basePayload));
+
+    expect($verify->invoke(null, $badBase64, $publicKey, 'k1', []))->toBeNull()
+        ->and($verify->invoke(null, $remainderOneBase64, $publicKey, 'k1', []))->toBeNull()
+        ->and($verify->invoke(null, $shortSig, $publicKey, 'k1', []))->toBeNull()
+        ->and($verify->invoke(null, $wrongAlg, $publicKey, 'k1', []))->toBeNull()
+        ->and($verify->invoke(null, $valid, base64_encode('bad'), 'k1', []))->toBeNull()
+        ->and($verify->invoke(null, $nonArrayPayload, $publicKey, 'k1', []))->toBeNull()
+        ->and($verify->invoke(null, $futureIat, $publicKey, 'k1', []))->toBeNull()
+        ->and($verify->invoke(null, $inactive, $publicKey, 'k1', []))->toBeNull()
+        ->and($verify->invoke(null, $valid, $publicKey, 'k1', [], 'wrong-app'))->toBeNull()
+        ->and($verify->invoke(null, $valid, $publicKey, 'k1', [], 'app-id', 'wrong-mod'))->toBeNull()
+        ->and($verify->invoke(null, $valid, $publicKey, 'k1', [], 'app-id', 'mod-a', 'example.com'))->not->toBeNull();
+});

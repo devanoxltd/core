@@ -47,8 +47,12 @@ final class LicenseConfig
     /** @return list<array{key_id: string, public_key: string}> */
     public static function previousKeys(): array
     {
-        $raw = self::settings()['previous_keys'] ?? [];
+        return self::normalizePreviousKeys(self::settings()['previous_keys'] ?? []);
+    }
 
+    /** @return list<array{key_id: string, public_key: string}> */
+    private static function normalizePreviousKeys(mixed $raw): array
+    {
         if (! is_array($raw)) {
             return [];
         }

@@ -95,6 +95,7 @@ it('enables a module with valid license', function (): void {
         'status' => 'valid',
         'purchase_at' => now(),
         'support_until' => now()->addYear(),
+        'last_checked_at' => now(),
         'is_module' => true,
         'module_name' => 'EnableMe',
     ]);
@@ -175,7 +176,7 @@ it('fails to enable a single module on exception', function (): void {
     createFakeModule('EnableFail', ['id' => 'enable-fail'], false);
     License::query()->create([
         'key' => 'key1', 'status' => 'valid', 'is_module' => true, 'module_name' => 'EnableFail',
-        'purchase_at' => now(), 'support_until' => now()->addYear(),
+        'purchase_at' => now(), 'support_until' => now()->addYear(), 'last_checked_at' => now(),
     ]);
 
     Event::shouldReceive('dispatch')->andThrow(new Exception('Event failure'));
@@ -187,7 +188,7 @@ it('fails to enable all modules on exception', function (): void {
     createFakeModule('EnableAllFail', ['id' => 'enable-all-fail'], false);
     License::query()->create([
         'key' => 'key2', 'status' => 'valid', 'is_module' => true, 'module_name' => 'EnableAllFail',
-        'purchase_at' => now(), 'support_until' => now()->addYear(),
+        'purchase_at' => now(), 'support_until' => now()->addYear(), 'last_checked_at' => now(),
     ]);
 
     Event::shouldReceive('dispatch')->andThrow(new Exception('Event failure'));
@@ -263,7 +264,7 @@ it('cancels disabling all modules', function (): void {
 
 it('prompts to select module to enable', function (): void {
     createFakeModule('EnablePrompt', ['id' => 'enable-prompt'], false);
-    License::query()->create(['key' => 'enable-prompt', 'status' => 'valid', 'is_module' => true, 'module_name' => 'EnablePrompt', 'purchase_at' => now(), 'support_until' => now()->addYear()]);
+    License::query()->create(['key' => 'enable-prompt', 'status' => 'valid', 'is_module' => true, 'module_name' => 'EnablePrompt', 'purchase_at' => now(), 'support_until' => now()->addYear(), 'last_checked_at' => now()]);
 
     $this->artisan('module:enable')
         ->expectsChoice('Which module do you want to enable?', 'EnablePrompt', ['EnablePrompt'])
@@ -279,7 +280,7 @@ it('warns when no modules to enable via prompt', function (): void {
 
 it('enables all modules when forced', function (): void {
     createFakeModule('EnableAll1', ['id' => 'enable-all-1'], false);
-    License::query()->create(['key' => 'enable-all-1', 'status' => 'valid', 'is_module' => true, 'module_name' => 'EnableAll1', 'purchase_at' => now(), 'support_until' => now()->addYear()]);
+    License::query()->create(['key' => 'enable-all-1', 'status' => 'valid', 'is_module' => true, 'module_name' => 'EnableAll1', 'purchase_at' => now(), 'support_until' => now()->addYear(), 'last_checked_at' => now()]);
 
     assertCommandOutput('module:enable', ['--all' => true, '--force' => true], 0, ['All valid modules processed successfully.']);
 });
@@ -442,6 +443,7 @@ it('checks license status successfully', function (): void {
                 'purchase_at' => '2025-01-01 00:00:00',
                 'support_until' => '2026-01-01 00:00:00',
                 'status' => 'valid',
+                'offline_token' => ['token' => 'hdr.pld.sig'],
             ],
         ]), 200, ['Content-Type' => 'application/json']),
     ]);
@@ -466,7 +468,7 @@ it('skips recently checked licenses', function (): void {
         '*' => Http::response('', 200),
     ]);
 
-    assertCommandOutput('devanox:license-check', [], 0, ['SKIPPED (RECENT)']);
+    assertCommandOutput('devanox:license-check', [], 0, ['skipped (recent)']);
 });
 
 it('cleans up log files and handles failures', function (): void {
@@ -630,14 +632,14 @@ it('ignores runtime server url config override during license check', function (
     Http::assertSent(fn (Request $request): bool => $request->url() === LicenseConfig::serverUrl() . '/api/license/verify');
 });
 
-it('invalidates license on empty data', function (): void {
+it('preserves license on empty data', function (): void {
     License::query()->create(['key' => 'empty-data-key', 'status' => 'valid', 'is_module' => false, 'module_name' => null]);
 
     Http::fake([
         '*' => Http::response(['status' => 'success'], 200),
     ]);
 
-    assertCommandOutput('devanox:license-check', [], 1, ['Invalid response data']);
+    assertCommandOutput('devanox:license-check', [], 1, ['invalid response data; the existing license status was preserved']);
 });
 
 it('handles exception during license check', function (): void {
@@ -662,14 +664,42 @@ it('skips check when server returns 5xx error', function (): void {
     assertCommandOutput('devanox:license-check', [], 1, ['License server unavailable (5xx error)']);
 });
 
-it('invalidates license when status is not success', function (): void {
+it('preserves license when http 200 status is not success', function (): void {
     License::query()->create(['key' => 'invalid-status-key', 'status' => 'valid', 'is_module' => false, 'module_name' => null]);
 
     Http::fake([
         '*' => Http::response(['status' => 'error', 'message' => 'Invalid license'], 200),
     ]);
 
+    assertCommandOutput('devanox:license-check', [], 1, ['unexpected response; the existing license status was preserved']);
+});
+
+it('fails module license check when module id is missing and invalidates on 403 error', function (): void {
+    createFakeModule('NoIdLicense', [], true);
+    License::query()->create([
+        'key' => 'mod-no-id',
+        'status' => 'valid',
+        'is_module' => true,
+        'module_name' => 'NoIdLicense',
+        'last_checked_at' => now()->subDays(2),
+    ]);
+
+    assertCommandOutput('devanox:license-check', [], 1, ['module identifier not found']);
+
+    License::query()->delete();
+    $rejected = License::query()->create([
+        'key' => 'rejected-key',
+        'status' => 'valid',
+        'is_module' => false,
+        'last_checked_at' => now()->subDays(2),
+    ]);
+
+    Http::fake([
+        '*' => Http::response(['status' => 'error', 'message' => 'Revoked'], 403),
+    ]);
+
     assertCommandOutput('devanox:license-check', [], 1, ['has been invalidated']);
+    expect($rejected->fresh()?->status)->toBe('invalid');
 });
 
 it('migrates module with tenant migrations', function (): void {

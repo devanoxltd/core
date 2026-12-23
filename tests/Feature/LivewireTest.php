@@ -69,7 +69,7 @@ it('can finish installation', function (): void {
 });
 
 it('renders license livewire component', function (): void {
-    $this->get('/license')->assertOk()->assertSee('License Activation');
+    $this->get(route('devanox.license.verify'))->assertOk()->assertSee('License Activation');
 });
 
 it('activates license via livewire component', function (): void {
@@ -111,7 +111,13 @@ it('shows error on invalid license activation', function (): void {
 });
 
 it('redirects from license component if already activated', function (): void {
-    License::query()->create(['key' => 'valid-license', 'status' => 'valid', 'purchase_at' => now(), 'support_until' => now()->addYear()]);
+    License::query()->create([
+        'key' => 'valid-license',
+        'status' => 'valid',
+        'purchase_at' => now(),
+        'support_until' => now()->addYear(),
+        'last_checked_at' => now(),
+    ]);
 
     // We mock the cache since isLicenseValid checks cache, but since we created it, it might not be cached.
     // Actually the helper uses License::isValidLicense which checks db if not cached.

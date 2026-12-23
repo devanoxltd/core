@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use Devanox\Core\Models\License;
+use Devanox\Core\Support\LicenseConfig;
 use Illuminate\Support\Carbon;
 
 beforeEach(function (): void {
@@ -15,6 +16,7 @@ it('validates a core license', function (): void {
         'status' => 'valid',
         'purchase_at' => now(),
         'support_until' => now()->addYear(),
+        'last_checked_at' => now(),
         'is_module' => false,
     ]);
 
@@ -120,12 +122,36 @@ it('ignores runtime config overrides for offline grace days and public key', fun
         ->and($fresh->isValid())->toBeTrue();
 });
 
+it('normalizes previous keys in LicenseConfig and checks offline signature helper', function (): void {
+    $normalize = new ReflectionMethod(LicenseConfig::class, 'normalizePreviousKeys');
+
+    expect($normalize->invoke(null, 'not-an-array'))->toBe([])
+        ->and($normalize->invoke(null, [
+            'not-an-entry',
+            ['key_id' => '', 'public_key' => 'pk'],
+            ['key_id' => 'k1', 'public_key' => 'pk-1'],
+        ]))->toBe([['key_id' => 'k1', 'public_key' => 'pk-1']]);
+
+    $license = new License([
+        'key' => 'mod-signed',
+        'status' => 'valid',
+        'is_module' => true,
+        'module_name' => 'MissingMod',
+        'purchase_at' => now(),
+        'signature' => 'invalid.token.sig',
+    ]);
+    $verify = new ReflectionMethod($license, 'verifyValidity');
+
+    expect($verify->invoke($license, 'configured-public-key', 1))->toBeFalse();
+});
+
 it('detects expired support', function (): void {
     $license = new License([
         'key' => 'expired-key',
         'status' => 'valid',
         'purchase_at' => now()->subYears(2),
         'support_until' => now()->subDay(),
+        'last_checked_at' => now(),
     ]);
 
     expect($license->isValid())->toBeTrue()
@@ -170,6 +196,7 @@ it('checks static valid license helper for core', function (): void {
         'status' => 'valid',
         'purchase_at' => now(),
         'support_until' => now()->addYear(),
+        'last_checked_at' => now(),
         'is_module' => false,
     ]);
 
@@ -182,6 +209,7 @@ it('checks static valid license helper for module', function (): void {
         'status' => 'valid',
         'purchase_at' => now(),
         'support_until' => now()->addYear(),
+        'last_checked_at' => now(),
         'is_module' => true,
         'module_name' => 'TestModule',
     ]);
