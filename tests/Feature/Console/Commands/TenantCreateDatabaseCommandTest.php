@@ -143,7 +143,7 @@ it('handles existing user and increments database name if exists', function (): 
 
     $db = Mockery::mock(DB::getFacadeRoot())->makePartial();
     $db->shouldReceive('selectOne')
-        ->andReturnUsing(function ($query, $bindings = []) {
+        ->andReturnUsing(function ($query, $bindings = []): ?stdClass {
             if (str_contains($query, 'INFORMATION_SCHEMA.SCHEMATA')) {
                 return isset($bindings[0]) && $bindings[0] === 'tenant_1'
                     ? (object) ['SCHEMA_NAME' => 'tenant_1']

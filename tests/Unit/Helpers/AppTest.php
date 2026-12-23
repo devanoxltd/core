@@ -217,7 +217,7 @@ it('verifies offline tokens across active and previous rollover public keys and 
 });
 
 it('covers offline token validation edge cases and deactivate failure fallback', function (): void {
-    Http::fake(static fn () => throw new RuntimeException('network down'));
+    Http::fake(static fn (): never => throw new RuntimeException('network down'));
     expect(App::deactivateLicenseKey('any-key'))->toBeFalse();
 
     $pair = sodium_crypto_sign_keypair();
