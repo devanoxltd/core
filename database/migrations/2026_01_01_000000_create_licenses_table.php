@@ -17,6 +17,8 @@ return new class extends Migration
             $table->string('type')->default('standard');
             $table->timestamp('purchase_at')->nullable();
             $table->dateTime('support_until')->nullable();
+            $table->dateTime('expires_at')->nullable();
+            $table->dateTime('grace_until')->nullable();
             $table->boolean('update_notification')->default(true);
             $table->boolean('is_module')->default(false);
             $table->string('module_name')->nullable()->index();
