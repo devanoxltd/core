@@ -36,10 +36,8 @@ use Illuminate\Foundation\Console\AboutCommand;
 use Illuminate\Foundation\Http\Kernel as HttpKernel;
 use Illuminate\Support\Facades\Blade;
 use Illuminate\Support\Facades\Event;
-use Illuminate\Support\Facades\Log;
 use Illuminate\Support\ServiceProvider;
 use Livewire\Livewire;
-use RuntimeException;
 
 use function Devanox\Core\Helpers\tenant;
 
@@ -107,24 +105,8 @@ final class CoreServiceProvider extends ServiceProvider
 
     private function checkModulesCapabilities(): void
     {
-        $modules = Module::get()->where('enabled', true);
-
-        /** @var array<int, string> $moduleIds */
-        $moduleIds = $modules->pluck('id')->filter()->toArray();
-
-        foreach ($modules as $module) {
-            $missing = array_diff($module->config->requiredModules ?? [], $moduleIds);
-
-            if ($missing !== []) {
-                $missingId = reset($missing);
-                Module::disable($module->name);
-
-                $message = sprintf('Module %s requires a module that is not installed. Module %s is disabled. Required module ID: %s', $module->name, $module->name, $missingId);
-                Log::notice($message);
-
-                throw new RuntimeException($message);
-            }
-        }
+        Module::assertUniqueIds();
+        Module::assertRequirements();
     }
 
     private function registerMiddleware(): void

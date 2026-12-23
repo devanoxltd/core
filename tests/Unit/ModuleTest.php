@@ -65,10 +65,12 @@ it('returns empty array when module config does not exist', function (): void {
 });
 
 it('validates module by checking config id', function (): void {
-    createFakeModule('ValidModule', ['id' => 'valid-module']);
+    createFakeModule('ValidModule', ['id' => '44444444-4444-4444-8444-444444444444']);
+    createFakeModule('InvalidSlugModule', ['id' => 'valid-module']);
     createFakeModule('InvalidModule', []);
 
     expect(Module::isValid('ValidModule'))->toBeTrue();
+    expect(Module::isValid('InvalidSlugModule'))->toBeFalse();
     expect(Module::isValid('InvalidModule'))->toBeFalse();
 });
 

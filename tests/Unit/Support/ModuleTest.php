@@ -51,11 +51,12 @@ it('checks enabled and disabled state', function (): void {
 });
 
 it('returns module info', function (): void {
-    createFakeModule('InfoMod', ['id' => 'info-id', 'version' => '1.2.3'], true);
+    $id = '11111111-1111-4111-8111-111111111111';
+    createFakeModule('InfoMod', ['id' => $id, 'version' => '1.2.3'], true);
 
     $info = Module::info('InfoMod');
 
-    expect($info->id)->toBe('info-id')
+    expect($info->id)->toBe($id)
         ->and($info->name)->toBe('InfoMod')
         ->and($info->prefix)->toBe('info-mod')
         ->and($info->enabled)->toBeTrue()
@@ -63,11 +64,38 @@ it('returns module info', function (): void {
         ->and($info->namespace)->toBe('Modules\\InfoMod');
 });
 
-it('marks module invalid without id', function (): void {
+it('marks module invalid without uuid id', function (): void {
     createFakeModule('Invalid', ['version' => '1.0.0']);
+    createFakeModule('SlugInvalid', ['id' => 'slug-id', 'version' => '1.0.0']);
 
     expect(Module::isValid('Invalid'))->toBeFalse()
-        ->and(Module::info('Invalid')->is_valid)->toBeFalse();
+        ->and(Module::info('Invalid')->is_valid)->toBeFalse()
+        ->and(Module::isValid('SlugInvalid'))->toBeFalse();
+});
+
+it('prevents duplicate enabled module ids and collisions with app id', function (): void {
+    $appId = '22222222-2222-4222-8222-222222222222';
+    $sharedId = '33333333-3333-4333-8333-333333333333';
+    config(['app.id' => $appId]);
+
+    createFakeModule('FirstMod', ['id' => $sharedId], true);
+    createFakeModule('DupMod', ['id' => mb_strtoupper($sharedId)], false);
+    createFakeModule('AppClone', ['id' => mb_strtoupper($appId)], false);
+    Module::clearCache();
+
+    expect(fn () => Module::enable('DupMod'))->toThrow(RuntimeException::class, 'shares identifier')
+        ->and(fn () => Module::enable('AppClone'))->toThrow(RuntimeException::class, 'cannot reuse application identifier')
+        ->and(Module::isRegisterForApp('AppClone'))->toBeNull();
+
+    // Even if enable file exists already, assertUniqueIds() catches both violations
+    File::put(Module::path('DupMod', true, true), '');
+    Module::clearCache();
+    expect(fn () => Module::assertUniqueIds())->toThrow(RuntimeException::class, 'shares identifier');
+
+    File::delete(Module::path('DupMod', true, true));
+    File::put(Module::path('AppClone', true, true), '');
+    Module::clearCache();
+    expect(fn () => Module::assertUniqueIds())->toThrow(RuntimeException::class, 'cannot reuse application identifier');
 });
 
 it('gets module config with caching', function (): void {

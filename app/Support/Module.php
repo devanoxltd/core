@@ -13,6 +13,9 @@ use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Config;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Str;
+use RuntimeException;
 use stdClass;
 
 use function Devanox\Core\Helpers\tenant;
@@ -122,8 +125,47 @@ final class Module
     public static function isValid(string $module, ?string $path = null): bool
     {
         $config = self::config($module, $path);
+        $id = $config['id'] ?? null;
 
-        return ! empty($config['id']);
+        return is_string($id) && Str::isUuid($id);
+    }
+
+    public static function assertUniqueIds(): void
+    {
+        $seen = [];
+
+        foreach (self::get()->where('enabled', true) as $module) {
+            $id = self::assertIdAvailable($module->name, $module->id, $seen);
+
+            if ($id !== null) {
+                $seen[$id] = $module->name;
+            }
+        }
+    }
+
+    public static function assertRequirements(): void
+    {
+        $modules = self::get()->where('enabled', true);
+
+        /** @var array<int, string> $moduleIds */
+        $moduleIds = $modules->pluck('id')->filter()->toArray();
+
+        foreach ($modules as $module) {
+            $missing = array_diff($module->config->requiredModules ?? [], $moduleIds);
+
+            if ($missing !== []) {
+                $missingId = reset($missing);
+                self::disable($module->name);
+
+                $message = __('core::module.missing_required', [
+                    'module' => $module->name,
+                    'required' => $missingId,
+                ]);
+                Log::notice($message);
+
+                throw new RuntimeException($message);
+            }
+        }
     }
 
     public static function exist(string $module): bool
@@ -143,6 +185,18 @@ final class Module
 
     public static function enable(string $module): void
     {
+        $seen = [];
+
+        foreach (self::get()->where('enabled', true)->where('name', '!=', $module) as $enabledModule) {
+            $enabledId = self::normalizeId($enabledModule->id);
+
+            if ($enabledId !== null) {
+                $seen[$enabledId] = $enabledModule->name;
+            }
+        }
+
+        self::assertIdAvailable($module, self::config($module)['id'] ?? null, $seen);
+
         if (! self::isRequirementsFullFill($module)) {
             throw new Exception(__('core::module.requirements_not_fulfilled', ['module' => $module]));
         }
@@ -287,8 +341,9 @@ final class Module
     public static function isRegisterForApp(string $module, ?string $path = null): ?object
     {
         $config = self::config($module, $path);
+        $moduleId = self::normalizeId($config['id'] ?? null);
 
-        if (empty($config['id'])) {
+        if ($moduleId === null || $moduleId === self::normalizeId(config('app.id'))) {
             return null;
         }
 
@@ -329,5 +384,38 @@ final class Module
         $moduleIds = $modules->pluck('id')->filter()->toArray();
 
         return array_diff($requiredModules, $moduleIds) === [];
+    }
+
+    /**
+     * @param  array<string, string>  $seen
+     */
+    private static function assertIdAvailable(string $module, mixed $rawId, array $seen): ?string
+    {
+        $id = self::normalizeId($rawId);
+
+        if ($id === null) {
+            return null;
+        }
+
+        if ($id === self::normalizeId(config('app.id'))) {
+            throw new RuntimeException(__('core::module.matches_app_id', ['module' => $module, 'id' => $id]));
+        }
+
+        if (isset($seen[$id])) {
+            throw new RuntimeException(__('core::module.duplicate_id', ['module' => $module, 'other' => $seen[$id], 'id' => $id]));
+        }
+
+        return $id;
+    }
+
+    private static function normalizeId(mixed $id): ?string
+    {
+        if (! is_string($id)) {
+            return null;
+        }
+
+        $trimmed = mb_strtolower(mb_trim($id));
+
+        return $trimmed !== '' ? $trimmed : null;
     }
 }
