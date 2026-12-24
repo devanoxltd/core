@@ -28,8 +28,8 @@ final class Migrate extends Command
      */
     public function handle(): int
     {
-        if (app()->isProduction() && ! $this->option('force') && ! confirm('Application is in production! Do you wish to run module migrations?')) {
-            warning('Action canceled.');
+        if (app()->isProduction() && ! $this->option('force') && ! confirm(__('core::module.commands.migrate.confirm_production'))) {
+            warning(__('core::module.commands.action_canceled'));
 
             return Command::SUCCESS;
         }
@@ -43,7 +43,7 @@ final class Migrate extends Command
             $moduleName = Str::studly($moduleName);
 
             if (! Module::exist($moduleName)) {
-                error(sprintf('Module %s does not exist!', $moduleName));
+                error(__('core::module.commands.does_not_exist', ['module' => $moduleName]));
 
                 return Command::FAILURE;
             }
@@ -51,31 +51,31 @@ final class Migrate extends Command
             $modules = $modules->where('name', $moduleName);
 
             if ($modules->isEmpty()) {
-                warning(sprintf('Module %s is disabled. Cannot run migrations for a disabled module.', $moduleName));
+                warning(__('core::module.commands.migrate.disabled', ['module' => $moduleName]));
 
                 return Command::FAILURE;
             }
         }
 
         if ($modules->isEmpty()) {
-            warning('No enabled modules found to migrate.');
+            warning(__('core::module.commands.migrate.none_enabled'));
 
             return Command::SUCCESS;
         }
 
         foreach ($modules as $module) {
-            info('Migrating module: ' . $module->name);
+            info(__('core::module.commands.migrate.migrating', ['module' => $module->name]));
 
             $exitCode = $this->runMigrateCommand($module->name);
 
             if ($exitCode !== Command::SUCCESS) {
-                error(sprintf('Migration failed for module %s.', $module->name));
+                error(__('core::module.commands.migrate.failed', ['module' => $module->name]));
 
                 return Command::FAILURE;
             }
         }
 
-        info('Module migrations completed successfully.');
+        info(__('core::module.commands.migrate.completed'));
 
         return Command::SUCCESS;
     }

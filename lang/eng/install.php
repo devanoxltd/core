@@ -3,10 +3,6 @@
 declare(strict_types=1);
 
 return [
-    'error' => [
-        'app_install_missing' => 'The app:install command is not registered or available.',
-        'migration_failed' => 'Installation command failed with exit code :code.',
-    ],
     'title' => 'Devanox Installer',
     'description' => 'Welcome to the Devanox Installer. Please follow the steps below to install the application.',
     'not_installed' => 'Application is not installed yet.',
@@ -31,6 +27,7 @@ return [
                 'refresh_requirements' => 'Refresh :name requirement',
             ],
             'max_execution_time' => 'Max Execution Time',
+            'php_version' => 'PHP :version or higher.',
         ],
         'permissions' => [
             'title' => 'Folder Permissions',

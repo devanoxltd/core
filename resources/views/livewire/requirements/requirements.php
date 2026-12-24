@@ -23,7 +23,7 @@ new class extends Component
         $requirements = collect();
 
         $requirements->push([
-            'name' => 'PHP ' . config('core.php') . ' or higher.',
+            'name' => __('core::install.steps.requirements.php_version', ['version' => config('core.php')]),
             'status' => version_compare(PHP_VERSION, config('core.php'), '>='),
         ]);
 

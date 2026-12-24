@@ -32,7 +32,7 @@ final class TenantQueueServiceProvider extends ServiceProvider
                     $tenantId = $context->activeTenantId();
                     $batchDatabase = config('queue.batching.database');
 
-                    throw_if($batchDatabase !== null && ! is_string($batchDatabase), RuntimeException::class, 'Invalid batch database connection.');
+                    throw_if($batchDatabase !== null && ! is_string($batchDatabase), RuntimeException::class, __('core::tenancy.exceptions.invalid_batch_database'));
 
                     $connection = $tenantId === null
                         ? $app->make(DatabaseManager::class)->connection($batchDatabase)
@@ -61,7 +61,7 @@ final class TenantQueueServiceProvider extends ServiceProvider
                     $database = $app->make(DatabaseManager::class)->getDefaultConnection();
                 }
 
-                throw_if(! is_string($database) || $database === '', RuntimeException::class, 'Failed job database connection is required.');
+                throw_if(! is_string($database) || $database === '', RuntimeException::class, __('core::tenancy.exceptions.failed_job_database_required'));
 
                 return config('queue.failed.driver') === 'database-uuids'
                     ? new DatabaseUuidFailedJobProvider($app->make(DatabaseManager::class), $database, $table)

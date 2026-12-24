@@ -26,17 +26,17 @@ final class CleanUp extends Command
      */
     public function handle(): int
     {
-        info('Starting application cleanup...');
+        info(__('core::app.commands.clean_up.starting'));
 
         if ($this->option('dry-run')) {
-            warning('DRY RUN MODE: No files will actually be modified or deleted.');
+            warning(__('core::app.commands.clean_up.dry_run'));
         }
 
         // delete logs
         $status = $this->clearLogs();
 
         if ($status === Command::SUCCESS) {
-            info('Cleanup completed successfully.');
+            info(__('core::app.commands.clean_up.completed'));
         }
 
         return $status;
@@ -48,7 +48,7 @@ final class CleanUp extends Command
         $logFiles = File::glob($logPath . '/*.log') ?: [];
 
         if (empty($logFiles)) {
-            info('No log files found.');
+            info(__('core::app.commands.clean_up.no_logs'));
 
             return Command::SUCCESS;
         }
@@ -61,18 +61,18 @@ final class CleanUp extends Command
 
             if (File::exists($logFilePath)) {
                 if ($this->option('dry-run')) {
-                    note('Would clear: ' . $activeLogFile);
+                    note(__('core::app.commands.clean_up.would_clear', ['file' => $activeLogFile]));
                     $status = true;
                 } else {
                     $status = spin(
                         fn (): bool => File::put($logFilePath, '') !== false,
-                        'Clearing ' . $activeLogFile,
+                        __('core::app.commands.clean_up.clearing', ['file' => $activeLogFile]),
                     );
 
                     if ($status) {
-                        info('Cleared ' . $activeLogFile);
+                        info(__('core::app.commands.clean_up.cleared', ['file' => $activeLogFile]));
                     } else {
-                        error('Failed to clear ' . $activeLogFile);
+                        error(__('core::app.commands.clean_up.clear_failed', ['file' => $activeLogFile]));
                     }
                 }
 
@@ -109,7 +109,7 @@ final class CleanUp extends Command
 
         if ($deletedFiles !== []) {
             if ($this->option('dry-run')) {
-                note(sprintf('Would delete %d old log file(s) (older than %d days):', count($deletedFiles), $days));
+                note(__('core::app.commands.clean_up.would_delete_old', ['count' => count($deletedFiles), 'days' => $days]));
 
                 foreach ($deletedFiles as $file) {
                     note('  → ' . basename($file));
@@ -120,13 +120,13 @@ final class CleanUp extends Command
 
             $success = spin(
                 fn () => File::delete($deletedFiles),
-                sprintf('Deleting %d old log file(s) (older than %d days)', count($deletedFiles), $days),
+                __('core::app.commands.clean_up.deleting_old', ['count' => count($deletedFiles), 'days' => $days]),
             );
 
             if ($success) {
-                info(sprintf('Deleted %d old log file(s)', count($deletedFiles)));
+                info(__('core::app.commands.clean_up.deleted_old', ['count' => count($deletedFiles)]));
             } else {
-                error('Failed to delete old log file(s)');
+                error(__('core::app.commands.clean_up.delete_old_failed'));
             }
 
             return $success ? Command::SUCCESS : Command::FAILURE;

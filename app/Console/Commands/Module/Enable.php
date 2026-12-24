@@ -61,13 +61,13 @@ final class Enable extends Command
             ->toArray();
 
         if (empty($disabledModules)) {
-            warning('There are no disabled modules to enable.');
+            warning(__('core::module.commands.enable.none_disabled'));
 
             return null;
         }
 
         return (string) select(
-            label: 'Which module do you want to enable?',
+            label: __('core::module.commands.enable.prompt_select'),
             options: $disabledModules,
         );
     }
@@ -78,10 +78,10 @@ final class Enable extends Command
     private function enableAllModules(bool $force): int
     {
         if (! $force) {
-            $confirmed = confirm('Are you sure you want to enable all modules?');
+            $confirmed = confirm(__('core::module.commands.enable.confirm_all'));
 
             if (! $confirmed) {
-                info('Action canceled.');
+                info(__('core::module.commands.action_canceled'));
 
                 return Command::SUCCESS;
             }
@@ -93,20 +93,20 @@ final class Enable extends Command
 
         Module::get()->each(function (object $m) use ($licenses, &$hasErrors): void {
             if ($m->enabled) {
-                warning(sprintf('Module %s is already enabled!', $m->name));
+                warning(__('core::module.commands.enable.already_enabled', ['module' => $m->name]));
             } else {
                 /** @var License|null $license */
                 $license = $licenses->firstWhere('module_name', $m->name);
 
                 if (! $license || ! $license->isValid()) {
-                    error(sprintf('Module %s does not have a valid license!', $m->name));
+                    error(__('core::module.commands.enable.invalid_license', ['module' => $m->name]));
                     $hasErrors = true;
                 } else {
                     try {
                         Module::enable($m->name);
-                        info(sprintf('Module %s enabled successfully!', $m->name));
+                        info(__('core::module.commands.enable.enabled', ['module' => $m->name]));
                     } catch (Exception $e) {
-                        error(sprintf('Failed to enable module %s: %s', $m->name, $e->getMessage()));
+                        error(__('core::module.commands.enable.failed', ['module' => $m->name, 'error' => $e->getMessage()]));
                         $hasErrors = true;
                     }
                 }
@@ -114,12 +114,12 @@ final class Enable extends Command
         });
 
         if ($hasErrors) {
-            warning('Finished with some errors.');
+            warning(__('core::module.commands.finished_with_errors'));
 
             return Command::FAILURE;
         }
 
-        info('All valid modules processed successfully.');
+        info(__('core::module.commands.enable.all_processed'));
 
         return Command::SUCCESS;
     }
@@ -132,28 +132,28 @@ final class Enable extends Command
         $module = Str::studly($module);
 
         if (! Module::exist($module)) {
-            error(sprintf('Module %s does not exist!', $module));
+            error(__('core::module.commands.does_not_exist', ['module' => $module]));
 
             return Command::FAILURE;
         }
 
         if (Module::isEnabled($module)) {
-            warning(sprintf('Module %s is already enabled!', $module));
+            warning(__('core::module.commands.enable.already_enabled', ['module' => $module]));
 
             return Command::SUCCESS;
         }
 
         if (! License::isValidLicense($module)) {
-            error(sprintf('Module %s does not have a valid license!', $module));
+            error(__('core::module.commands.enable.invalid_license', ['module' => $module]));
 
             return Command::FAILURE;
         }
 
         try {
             Module::enable($module);
-            info(sprintf('Module %s enabled successfully!', $module));
+            info(__('core::module.commands.enable.enabled', ['module' => $module]));
         } catch (Exception $exception) {
-            error(sprintf('Failed to enable module %s: %s', $module, $exception->getMessage()));
+            error(__('core::module.commands.enable.failed', ['module' => $module, 'error' => $exception->getMessage()]));
 
             return Command::FAILURE;
         }

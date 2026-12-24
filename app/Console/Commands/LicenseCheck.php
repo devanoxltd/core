@@ -30,14 +30,14 @@ final class LicenseCheck extends Command
      */
     public function handle(): int
     {
-        info('Checking licenses...');
+        info(__('core::app.commands.license_check.checking'));
 
         // Clean up empty/garbage licenses in a single query
         $deleted = License::query()->whereNull('key')->orWhere('key', '')->delete();
         $deletedCount = is_numeric($deleted) ? (int) $deleted : 0;
 
         if ($deletedCount > 0) {
-            warning(sprintf('Deleted %d garbage license(s) with no key.', $deletedCount));
+            warning(__('core::app.commands.license_check.deleted_garbage', ['count' => $deletedCount]));
         }
 
         $licenses = License::query()->cursor();
@@ -47,7 +47,7 @@ final class LicenseCheck extends Command
         foreach ($licenses as $license) {
             // Skip if checked in the last 24 hours unless --force is passed
             if (! $this->option('force') && $license->last_checked_at?->greaterThan(now()->subDay())) {
-                warning(sprintf('License #%s skipped (recent).', $license->id));
+                warning(__('core::app.commands.license_check.skipped_recent', ['id' => $license->id]));
 
                 continue;
             }
@@ -62,9 +62,9 @@ final class LicenseCheck extends Command
         }
 
         if ($checkedCount === 0) {
-            warning('No valid licenses found requiring a check.');
+            warning(__('core::app.commands.license_check.none_found'));
         } else {
-            info(sprintf('Finished checking %d license(s).', $checkedCount));
+            info(__('core::app.commands.license_check.finished', ['count' => $checkedCount]));
         }
 
         return $hasErrors ? Command::FAILURE : Command::SUCCESS;
@@ -87,7 +87,7 @@ final class LicenseCheck extends Command
                 $moduleId = Module::config((string) $license->module_name)['id'] ?? null;
 
                 if (! is_string($moduleId) && ! is_int($moduleId)) {
-                    error(sprintf('Cannot check license: module identifier not found for [%s].', $license->module_name));
+                    error(__('core::app.commands.license_check.module_id_missing', ['module' => $license->module_name]));
 
                     return false;
                 }
@@ -107,7 +107,7 @@ final class LicenseCheck extends Command
 
             // Don't invalidate if the server is just down
             if ($response->serverError()) {
-                warning(sprintf('License server unavailable (5xx error). Skipping license #%s.', $license->id));
+                warning(__('core::app.commands.license_check.server_unavailable', ['id' => $license->id]));
 
                 return false;
             }
@@ -115,13 +115,13 @@ final class LicenseCheck extends Command
             if (in_array($response->status(), [403, 404], true) && $response->json('status') === 'error') {
                 $license->update(['status' => 'invalid']);
                 Cache::forget($license->is_module ? 'license.valid.' . $license->module_name : 'license.valid.core');
-                warning(sprintf('License #%s has been invalidated.', $license->id));
+                warning(__('core::app.commands.license_check.invalidated', ['id' => $license->id]));
 
                 return false;
             }
 
             if ($response->failed() || $response->json('status') !== 'success') {
-                warning('License server returned an unexpected response; the existing license status was preserved.');
+                warning(__('core::app.commands.license_check.unexpected_response'));
 
                 return false;
             }
@@ -131,7 +131,7 @@ final class LicenseCheck extends Command
             $data = is_object($responseObj) && property_exists($responseObj, 'data') ? $responseObj->data : null;
 
             if (empty($data)) {
-                warning('License server returned invalid response data; the existing license status was preserved.');
+                warning(__('core::app.commands.license_check.invalid_response_data'));
 
                 return false;
             }
@@ -156,11 +156,11 @@ final class LicenseCheck extends Command
             ]);
             Cache::forget($license->is_module ? 'license.valid.' . $license->module_name : 'license.valid.core');
 
-            info(sprintf('License #%s checked successfully', $license->id));
+            info(__('core::app.commands.license_check.checked', ['id' => $license->id]));
 
             return true;
         } catch (Throwable $throwable) {
-            error(sprintf('Failed to check license #%s (%s).', $license->id, $throwable::class));
+            error(__('core::app.commands.license_check.check_failed', ['id' => $license->id, 'type' => $throwable::class]));
 
             Log::error('License check failed', [
                 'license_id' => $license->id,

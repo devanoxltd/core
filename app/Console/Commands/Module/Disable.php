@@ -60,13 +60,13 @@ final class Disable extends Command
             ->toArray();
 
         if (empty($enabledModules)) {
-            warning('There are no enabled modules to disable.');
+            warning(__('core::module.commands.disable.none_enabled'));
 
             return null;
         }
 
         return (string) select(
-            label: 'Which module do you want to disable?',
+            label: __('core::module.commands.disable.prompt_select'),
             options: $enabledModules,
         );
     }
@@ -77,10 +77,10 @@ final class Disable extends Command
     private function disableAllModules(bool $force): int
     {
         if (! $force) {
-            $confirmed = confirm('Are you sure you want to disable all modules?');
+            $confirmed = confirm(__('core::module.commands.disable.confirm_all'));
 
             if (! $confirmed) {
-                info('Action canceled.');
+                info(__('core::module.commands.action_canceled'));
 
                 return Command::SUCCESS;
             }
@@ -92,23 +92,23 @@ final class Disable extends Command
             if ($m->enabled) {
                 try {
                     Module::disable($m->name);
-                    info(sprintf('Module %s disabled successfully!', $m->name));
+                    info(__('core::module.commands.disable.disabled', ['module' => $m->name]));
                 } catch (Exception $e) {
-                    error(sprintf('Failed to disable module %s: %s', $m->name, $e->getMessage()));
+                    error(__('core::module.commands.disable.failed', ['module' => $m->name, 'error' => $e->getMessage()]));
                     $hasErrors = true;
                 }
             } else {
-                warning(sprintf('Module %s is already disabled!', $m->name));
+                warning(__('core::module.commands.disable.already_disabled', ['module' => $m->name]));
             }
         });
 
         if ($hasErrors) {
-            warning('Finished with some errors.');
+            warning(__('core::module.commands.finished_with_errors'));
 
             return Command::FAILURE;
         }
 
-        info('All valid modules disabled successfully!');
+        info(__('core::module.commands.disable.all_disabled'));
 
         return Command::SUCCESS;
     }
@@ -121,22 +121,22 @@ final class Disable extends Command
         $module = Str::studly($module);
 
         if (! Module::exist($module)) {
-            error(sprintf('Module %s does not exist!', $module));
+            error(__('core::module.commands.does_not_exist', ['module' => $module]));
 
             return Command::FAILURE;
         }
 
         if (Module::isDisabled($module)) {
-            warning(sprintf('Module %s is already disabled!', $module));
+            warning(__('core::module.commands.disable.already_disabled', ['module' => $module]));
 
             return Command::SUCCESS;
         }
 
         try {
             Module::disable($module);
-            info(sprintf('Module %s disabled successfully!', $module));
+            info(__('core::module.commands.disable.disabled', ['module' => $module]));
         } catch (Exception $exception) {
-            error(sprintf('Failed to disable module %s: %s', $module, $exception->getMessage()));
+            error(__('core::module.commands.disable.failed', ['module' => $module, 'error' => $exception->getMessage()]));
 
             return Command::FAILURE;
         }

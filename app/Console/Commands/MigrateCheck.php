@@ -40,7 +40,7 @@ final class MigrateCheck extends Command
         /** @var int $result */
         $result = $this->migrator->usingConnection($database, function (): int {
             if (! $this->migrator->repositoryExists()) {
-                error('Migration table not found.');
+                error(__('core::app.commands.migrate_check.table_not_found'));
 
                 return Command::FAILURE;
             }
@@ -51,14 +51,17 @@ final class MigrateCheck extends Command
 
             if ($migrations->isNotEmpty()) {
                 table(
-                    ['Migration name', 'Status'],
+                    [
+                        __('core::app.commands.migrate_check.header_name'),
+                        __('core::app.commands.migrate_check.header_status'),
+                    ],
                     $migrations->all(),
                 );
 
                 return Command::FAILURE;
             }
 
-            info('No pending migrations found.');
+            info(__('core::app.commands.migrate_check.none_pending'));
 
             return Command::SUCCESS;
         });
@@ -77,7 +80,7 @@ final class MigrateCheck extends Command
         return collect($this->getAllMigrationFiles())
             ->map(fn (string $migration): string => $this->migrator->getMigrationName($migration))
             ->reject(fn (string $migrationName): bool => in_array($migrationName, $ran))
-            ->map(fn (string $migrationName): array => [$migrationName, 'Pending'])
+            ->map(fn (string $migrationName): array => [$migrationName, __('core::app.commands.migrate_check.pending')])
             ->values();
     }
 

@@ -32,18 +32,23 @@ final class AllList extends Command
         }
 
         if ($modules->isEmpty()) {
-            warning('No modules found.');
+            warning(__('core::module.commands.list.none_found'));
 
             return Command::SUCCESS;
         }
 
         table(
-            ['Module', 'ID', 'Version', 'Status'],
+            [
+                __('core::module.commands.list.header_module'),
+                __('core::module.commands.list.header_id'),
+                __('core::module.commands.list.header_version'),
+                __('core::module.commands.list.header_status'),
+            ],
             $modules->sortBy('name')->map(fn (object $module): array => [
                 (string) $module->name,
                 (string) ($module->id ?? '-'),
                 isset(((array) $module->config)['version']) && (is_string(((array) $module->config)['version']) || is_numeric(((array) $module->config)['version'])) ? (string) ((array) $module->config)['version'] : '-',
-                $module->enabled ? 'Enabled' : 'Disabled',
+                $module->enabled ? __('core::module.commands.list.enabled') : __('core::module.commands.list.disabled'),
             ])->all(),
         );
 

@@ -42,6 +42,8 @@ return [
         'context_initialization_failed' => 'Tenant database context could not be initialized.',
         'context_mismatch' => 'Database context does not match the active tenant.',
         'invalid_identifier' => 'Invalid tenant identifier.',
+        'invalid_batch_database' => 'Invalid batch database connection.',
+        'failed_job_database_required' => 'Failed job database connection is required.',
     ],
     'commands' => [
         'error' => [
