@@ -10,6 +10,7 @@ use Illuminate\Console\Attributes\Signature;
 use Illuminate\Database\Console\Migrations\BaseCommand as Command;
 use Illuminate\Database\Migrations\Migrator;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\Lang;
 use Symfony\Component\Console\Attribute\AsCommand;
 
 use function Devanox\Core\Helpers\tenant;
@@ -80,7 +81,7 @@ final class MigrateCheck extends Command
         return collect($this->getAllMigrationFiles())
             ->map(fn (string $migration): string => $this->migrator->getMigrationName($migration))
             ->reject(fn (string $migrationName): bool => in_array($migrationName, $ran))
-            ->map(fn (string $migrationName): array => [$migrationName, __('core::app.commands.migrate_check.pending')])
+            ->map(fn (string $migrationName): array => [$migrationName, Lang::string('core::app.commands.migrate_check.pending')])
             ->values();
     }
 
