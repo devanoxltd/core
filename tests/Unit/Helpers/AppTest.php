@@ -261,3 +261,39 @@ it('covers offline token validation edge cases and deactivate failure fallback',
         ->and($verify->invoke(null, $valid, $publicKey, 'k1', [], 'app-id', 'wrong-mod'))->toBeNull()
         ->and($verify->invoke(null, $valid, $publicKey, 'k1', [], 'app-id', 'mod-a', 'example.com'))->not->toBeNull();
 });
+
+it('allows reusing the same license key across multiple modules without overwriting rows', function (): void {
+    Http::fake([
+        LicenseConfig::serverUrl() . '/api/license/verify' => Http::sequence()
+            ->push([
+                'status' => 'success',
+                'data' => [
+                    'id' => 'DEV-SHARED-MODULE-KEY',
+                    'status' => 'valid',
+                    'type' => 'regular',
+                    'module' => ['name' => 'Module One'],
+                    'purchase_at' => now()->toISOString(),
+                    'support_until' => now()->addYear()->toISOString(),
+                ],
+            ])
+            ->push([
+                'status' => 'success',
+                'data' => [
+                    'id' => 'DEV-SHARED-MODULE-KEY',
+                    'status' => 'valid',
+                    'type' => 'regular',
+                    'module' => ['name' => 'Module Two'],
+                    'purchase_at' => now()->toISOString(),
+                    'support_until' => now()->addYear()->toISOString(),
+                ],
+            ]),
+    ]);
+
+    [$first] = App::verifyLicense('DEV-SHARED-MODULE-KEY', 'mod-uuid-1', 'ModuleOne');
+    [$second] = App::verifyLicense('DEV-SHARED-MODULE-KEY', 'mod-uuid-2', 'ModuleTwo');
+
+    expect($first->id)->not->toBe($second->id)
+        ->and($first->fresh()->module_name)->toBe('ModuleOne')
+        ->and($second->fresh()->module_name)->toBe('ModuleTwo')
+        ->and(License::query()->where('key', 'DEV-SHARED-MODULE-KEY')->count())->toBe(2);
+});

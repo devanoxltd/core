@@ -80,7 +80,22 @@ final class App
 
         if (! $license instanceof License) {
             /** @var License $license */
-            $license = License::query()->where('key', $newKey)->firstOrNew();
+            $license = License::query()
+                ->where('key', $newKey)
+                ->when(
+                    $isModule && ! in_array($moduleName, [null, '', '0'], true),
+                    fn (Builder $query): Builder => $query
+                        ->where('is_module', true)
+                        ->where(function (Builder $inner) use ($moduleName, $serverModuleName): void {
+                            $inner->where('module_name', (string) $moduleName);
+
+                            if (is_string($serverModuleName) && $serverModuleName !== '' && $serverModuleName !== $moduleName) {
+                                $inner->orWhere('module_name', $serverModuleName);
+                            }
+                        }),
+                )
+                ->unless($isModule, fn (Builder $query): Builder => $query->isCore())
+                ->firstOrNew();
         }
 
         $previousKey = $license->exists && $license->key !== '' && $license->key !== $newKey

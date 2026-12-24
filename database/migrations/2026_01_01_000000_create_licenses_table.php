@@ -12,7 +12,7 @@ return new class extends Migration
     {
         Schema::create('licenses', function (Blueprint $table): void {
             $table->id();
-            $table->string('key')->unique();
+            $table->string('key')->index();
             $table->string('purchase_code')->nullable()->index();
             $table->string('type')->default('standard');
             $table->timestamp('purchase_at')->nullable();
@@ -26,6 +26,8 @@ return new class extends Migration
             $table->text('signature')->nullable();
             $table->string('status')->default('active');
             $table->timestamps();
+
+            $table->unique(['key', 'is_module', 'module_name'], 'licenses_key_scope_unique');
         });
     }
 
