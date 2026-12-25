@@ -95,6 +95,17 @@ it('invalidates an expired license and honors grace_until', function (): void {
 it('ignores runtime config overrides for offline grace days and public key', function (): void {
     $keypair = sodium_crypto_sign_keypair();
     $publicKey = base64_encode(sodium_crypto_sign_publickey($keypair));
+    $secretKey = sodium_crypto_sign_secretkey($keypair);
+    $encode = static fn (array $data): string => mb_rtrim(strtr(base64_encode((string) json_encode($data, JSON_UNESCAPED_SLASHES)), '+/', '-_'), '=');
+    $input = $encode(['alg' => 'EdDSA', 'typ' => 'CLV', 'kid' => 'test-kid-1']) . '.' . $encode([
+        'product' => config('app.id'),
+        'module' => null,
+        'domain' => parse_url((string) config('app.url'), PHP_URL_HOST),
+        'status' => 'active',
+        'iat' => now()->timestamp,
+        'exp' => now()->addDay()->timestamp,
+    ]);
+    $forgedToken = $input . '.' . mb_rtrim(strtr(base64_encode(sodium_crypto_sign_detached($input, $secretKey)), '+/', '-_'), '=');
 
     config([
         'core.license.offline_grace_days' => 999,
@@ -107,7 +118,6 @@ it('ignores runtime config overrides for offline grace days and public key', fun
         'status' => 'valid',
         'purchase_at' => now()->subMonth(),
         'last_checked_at' => now()->subDays(2),
-        'signature' => 'invalid.token.sig',
     ]);
 
     $fresh = new License([
@@ -115,11 +125,19 @@ it('ignores runtime config overrides for offline grace days and public key', fun
         'status' => 'valid',
         'purchase_at' => now()->subMonth(),
         'last_checked_at' => now()->subHours(12),
-        'signature' => 'invalid.token.sig',
+    ]);
+
+    $forged = new License([
+        'key' => 'forged-key',
+        'status' => 'valid',
+        'purchase_at' => now()->subMonth(),
+        'last_checked_at' => now()->subHours(1),
+        'signature' => $forgedToken,
     ]);
 
     expect($stale->isValid())->toBeFalse()
-        ->and($fresh->isValid())->toBeTrue();
+        ->and($fresh->isValid())->toBeTrue()
+        ->and($forged->isValid())->toBe(LicenseConfig::publicKey() === null);
 });
 
 it('normalizes previous keys in LicenseConfig and checks offline signature helper', function (): void {
