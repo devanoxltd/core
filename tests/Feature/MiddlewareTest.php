@@ -187,3 +187,59 @@ it('redirects license path when installed but license invalid', function (): voi
             ->and($response->headers->get('Location'))->toBe(route('devanox.license.verify'));
     });
 });
+
+it('detects the genuine license server only when the module signer and matching ed25519 private key exist', function (): void {
+    $middleware = new LicenseMiddleware;
+    $check = new ReflectionMethod(LicenseMiddleware::class, 'isGenuineLicenseServer');
+
+    $serverPair = sodium_crypto_sign_keypair();
+    $serverPublic = base64_encode(sodium_crypto_sign_publickey($serverPair));
+    $serverPrivate = base64_encode(sodium_crypto_sign_secretkey($serverPair));
+
+    $attackerPair = sodium_crypto_sign_keypair();
+    $attackerPrivate = base64_encode(sodium_crypto_sign_secretkey($attackerPair));
+
+    $stub = new class
+    {
+        public ?string $privateKey = null;
+
+        public function configuredPrivateKey(): ?string
+        {
+            return $this->privateKey;
+        }
+    };
+
+    $stubClass = $stub::class;
+    app()->instance($stubClass, $stub);
+
+    // Missing module class or missing configuredPrivateKey method fails closed
+    expect($check->invoke($middleware, 'Modules\\License\\MissingSigner', $serverPublic))->toBeFalse()
+        ->and($check->invoke($middleware, LicenseMiddleware::class, $serverPublic))->toBeFalse();
+
+    // Missing or malformed public key fails closed
+    $stub->privateKey = $serverPrivate;
+    expect($check->invoke($middleware, $stubClass, null))->toBeFalse()
+        ->and($check->invoke($middleware, $stubClass, ''))->toBeFalse()
+        ->and($check->invoke($middleware, $stubClass, 'bad-public-key'))->toBeFalse();
+
+    // Empty, malformed, or mismatched private key fails closed
+    $stub->privateKey = null;
+    expect($check->invoke($middleware, $stubClass, $serverPublic))->toBeFalse();
+
+    $stub->privateKey = '   ';
+    expect($check->invoke($middleware, $stubClass, $serverPublic))->toBeFalse();
+
+    $stub->privateKey = 'not-a-secret-key';
+    expect($check->invoke($middleware, $stubClass, $serverPublic))->toBeFalse();
+
+    $stub->privateKey = $attackerPrivate;
+    expect($check->invoke($middleware, $stubClass, $serverPublic))->toBeFalse();
+
+    // Matching private key passes
+    $stub->privateKey = $serverPrivate;
+    expect($check->invoke($middleware, $stubClass, $serverPublic))->toBeTrue();
+
+    // Non-object container binding fails closed
+    app()->instance($stubClass, 'not-an-object');
+    expect($check->invoke($middleware, $stubClass, $serverPublic))->toBeFalse();
+});
