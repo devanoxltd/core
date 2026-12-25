@@ -13,8 +13,15 @@ namespace Devanox\Core\Support;
  */
 final class LicenseConfig
 {
+    private const string LICENSE_SIGNER_CLASS = 'Modules\\License\\App\\Services\\OfflineTokenSigner';
+
     /** @var array<array-key, mixed>|null */
     private static ?array $settings = null;
+
+    public static function isIssuerFor(?string $module): bool
+    {
+        return ($module === null || $module === 'License') && self::isGenuineLicenseServer();
+    }
 
     public static function serverUrl(): string
     {
@@ -48,6 +55,33 @@ final class LicenseConfig
     public static function previousKeys(): array
     {
         return self::normalizePreviousKeys(self::settings()['previous_keys'] ?? []);
+    }
+
+    private static function isGenuineLicenseServer(string $signerClass = self::LICENSE_SIGNER_CLASS, ?string $expectedPublicKey = null): bool
+    {
+        if (! class_exists($signerClass) && ! app()->bound($signerClass)) {
+            return false;
+        }
+
+        $signer = resolve($signerClass);
+
+        if (! is_object($signer) || ! is_callable([$signer, 'signIssuerChallenge'])) {
+            return false;
+        }
+
+        $publicKey = base64_decode($expectedPublicKey ?? self::publicKey() ?? '', true);
+
+        if ($publicKey === false || $publicKey === '' || mb_strlen($publicKey, '8bit') !== SODIUM_CRYPTO_SIGN_PUBLICKEYBYTES) {
+            return false;
+        }
+
+        $challenge = random_bytes(32);
+        $signature = $signer->signIssuerChallenge($challenge);
+
+        return is_string($signature)
+            && $signature !== ''
+            && mb_strlen($signature, '8bit') === SODIUM_CRYPTO_SIGN_BYTES
+            && sodium_crypto_sign_verify_detached($signature, 'core-issuer:' . $challenge, $publicKey);
     }
 
     /** @return list<array{key_id: string, public_key: string}> */

@@ -23,6 +23,12 @@ new class extends Component
 
     public function activate(): void
     {
+        if (isLicenseValid()) {
+            $this->redirectRoute('login', navigate: true);
+
+            return;
+        }
+
         $this->validate([
             'licenseKey' => 'required|string',
         ]);

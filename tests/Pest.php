@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use Devanox\Core\Support\LicenseConfig;
 use Devanox\Core\Support\Module;
 use Devanox\Core\Tests\TestCase;
 use Illuminate\Filesystem\Filesystem;
@@ -99,4 +100,28 @@ if (! function_exists('cleanModulesDirectory')) {
 
         Module::clearCache();
     }
+}
+
+function signedTestCertificate(?string $module = null): string
+{
+    $settings = new ReflectionProperty(LicenseConfig::class, 'settings');
+    $url = LicenseConfig::serverUrl();
+    $original = $settings->getValue();
+    $pair = sodium_crypto_sign_keypair();
+    $settings->setValue(null, [
+        'server_url' => $url,
+        'public_key' => base64_encode(sodium_crypto_sign_publickey($pair)),
+        'key_id' => 'test',
+    ]);
+    test()->beforeApplicationDestroyed(static function () use ($settings, $original): void {
+        $settings->setValue(null, $original);
+    });
+    config(['app.id' => 'app-id', 'app.url' => 'https://example.com']);
+    $encode = static fn (string $value): string => mb_rtrim(strtr(base64_encode($value), '+/', '-_'), '=');
+    $input = $encode('{"alg":"EdDSA","typ":"CLV","kid":"test"}') . '.' . $encode(json_encode([
+        'product' => 'app-id', 'module' => $module, 'domain' => 'example.com', 'status' => 'active',
+        'sub' => 'test-subject', 'exp' => now()->addDay()->timestamp,
+    ], JSON_THROW_ON_ERROR));
+
+    return $input . '.' . $encode(sodium_crypto_sign_detached($input, sodium_crypto_sign_secretkey($pair)));
 }

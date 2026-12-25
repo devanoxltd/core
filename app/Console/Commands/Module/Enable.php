@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Devanox\Core\Console\Commands\Module;
 
 use Devanox\Core\Models\License;
+use Devanox\Core\Support\LicenseConfig;
 use Devanox\Core\Support\Module;
 use Exception;
 use Illuminate\Console\Attributes\Description;
@@ -98,7 +99,7 @@ final class Enable extends Command
                 /** @var License|null $license */
                 $license = $licenses->firstWhere('module_name', $m->name);
 
-                if (! $license || ! $license->isValid()) {
+                if (! LicenseConfig::isIssuerFor($m->name) && ! $license?->isValid()) {
                     error(__('core::module.commands.enable.invalid_license', ['module' => $m->name]));
                     $hasErrors = true;
                 } else {

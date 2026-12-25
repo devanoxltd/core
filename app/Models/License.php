@@ -49,6 +49,10 @@ final class License extends Model
      */
     public static function isValidLicense(?string $module = null): bool
     {
+        if (LicenseConfig::isIssuerFor($module)) {
+            return true;
+        }
+
         /** @var License|null $license */
         $license = self::query()
             ->when($module === null, fn (Builder $query) => $query->isCore())
@@ -99,6 +103,41 @@ final class License extends Model
     }
 
     /**
+     * Validate the complete candidate before replacing a previously working license.
+     */
+    public function acceptsVerification(object $data): bool
+    {
+        if (! $this->isValid() || ! in_array($data->status ?? null, ['valid', 'active'], true)) {
+            return false;
+        }
+
+        if (empty($this->signature)) {
+            return ! property_exists($data, 'offline_token') && ! property_exists($data, 'uuid') && empty($this->getRawOriginal('signature'));
+        }
+
+        return ! property_exists($data, 'uuid') || ($this->offlinePayload($this->signature)['sub'] ?? null) === $data->uuid;
+    }
+
+    public function needsRefresh(): bool
+    {
+        if ($this->last_checked_at === null || $this->last_checked_at->lte(now()->subDay())) {
+            return true;
+        }
+
+        $refreshBefore = now()->addHours(6);
+
+        if ($this->signature !== null && $this->signature !== '' && LicenseConfig::publicKey() !== null) {
+            $expiry = $this->offlinePayload($this->signature)['exp'] ?? null;
+
+            return ! is_int($expiry) || $expiry <= $refreshBefore->timestamp;
+        }
+
+        $days = LicenseConfig::offlineGraceDays();
+
+        return $days > 0 && $this->last_checked_at->copy()->addDays($days)->lte($refreshBefore);
+    }
+
+    /**
      * Scope a query to only include module licenses.
      *
      * @param  Builder<self>  $query
@@ -122,24 +161,25 @@ final class License extends Model
 
     private function verifyValidity(?string $publicKey, int $graceDays): bool
     {
-        if (empty($this->key) || $this->status === 'invalid' || $this->purchase_at === null) {
+        if (empty($this->key) || ! in_array($this->status, ['valid', 'active'], true) || $this->purchase_at === null) {
             return false;
         }
 
         $hardExpiry = $this->grace_until ?? $this->expires_at;
 
-        if ($hardExpiry !== null && $hardExpiry->isPast()) {
+        if ($hardExpiry !== null && $hardExpiry->lessThanOrEqualTo(now())) {
             return false;
         }
 
-        if (is_string($this->signature) && $this->signature !== '' && $publicKey !== null && $publicKey !== '') {
-            return $this->hasValidOfflineSignature($this->signature);
+        if (is_string($this->signature) && $this->signature !== '') {
+            return $publicKey !== null && $publicKey !== '' && $this->offlinePayload($this->signature) !== null;
         }
 
         return $graceDays <= 0 || ($this->last_checked_at !== null && $this->last_checked_at->gt(now()->subDays($graceDays)));
     }
 
-    private function hasValidOfflineSignature(string $signature): bool
+    /** @return array<string, mixed>|null */
+    private function offlinePayload(string $signature): ?array
     {
         $appId = config('app.id');
         $expectedProduct = is_string($appId) || is_int($appId) ? (string) $appId : null;
@@ -154,11 +194,18 @@ final class License extends Model
         $parsedHost = is_string($appUrl) ? parse_url($appUrl, PHP_URL_HOST) : null;
         $expectedDomain = is_string($parsedHost) && $parsedHost !== '' ? $parsedHost : null;
 
-        return App::verifyOfflineToken(
+        if ($expectedProduct === null || $expectedProduct === '' || $expectedDomain === null
+            || ($this->is_module && ($expectedModule === null || $expectedModule === ''))) {
+            return null;
+        }
+
+        $payload = App::verifyOfflineToken(
             $signature,
             expectedProduct: $expectedProduct,
             expectedModule: $expectedModule,
             expectedDomain: $expectedDomain,
-        ) !== null;
+        );
+
+        return ! $this->is_module && isset($payload['module']) ? null : $payload;
     }
 }

@@ -5,9 +5,9 @@ declare(strict_types=1);
 namespace Devanox\Core\Http\Middleware;
 
 use Closure;
-use Devanox\Core\Support\LicenseConfig;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Route;
+use Livewire\Livewire;
 use Symfony\Component\HttpFoundation\Response;
 
 use function Devanox\Core\Helpers\isAppInstalled;
@@ -15,16 +15,28 @@ use function Devanox\Core\Helpers\isLicenseValid;
 
 final class License
 {
-    private const string LICENSE_SIGNER_CLASS = 'Modules\\License\\App\\Services\\OfflineTokenSigner';
+    public const string ACTIVATION_ONLY = 'core.license.activation_only';
 
     /**
      * Handle an incoming request.
      *
      * @param  Closure(Request): (Response)  $next
      */
-    public function handle(Request $request, Closure $next): Response
+    public function handle(Request $request, Closure $next, ?string $module = null): Response
     {
-        if (app()->runningUnitTests() || ! isAppInstalled() || isLicenseValid() || $this->isGenuineLicenseServer()) {
+        if (app()->runningUnitTests() || ! isAppInstalled() || isLicenseValid($module)) {
+            return $next($request);
+        }
+
+        if ($module !== null) {
+            return response()->json([
+                'message' => __('core::module.commands.enable.invalid_license', ['module' => $module]),
+            ], Response::HTTP_FORBIDDEN);
+        }
+
+        if ($request->isMethod('POST') && '/' . $request->path() === Livewire::getUpdateUri()) {
+            $request->attributes->set(self::ACTIVATION_ONLY, true);
+
             return $next($request);
         }
 
@@ -34,63 +46,11 @@ final class License
             ], Response::HTTP_FORBIDDEN);
         }
 
-        if ($this->inAllowedRoutes($request)) {
+        if ($request->isMethod('GET') && $this->inAllowedRoutes($request)) {
             return $next($request);
         }
 
         return to_route('devanox.license.verify');
-    }
-
-    /**
-     * Determine whether this installation is the genuine central license server.
-     *
-     * Requires both the License server module signer class and the Ed25519 private key
-     * matching the immutable public key bundled in LicenseConfig.
-     */
-    private function isGenuineLicenseServer(string $signerClass = self::LICENSE_SIGNER_CLASS, ?string $expectedPublicKey = null): bool
-    {
-        if (! class_exists($signerClass) || ! method_exists($signerClass, 'configuredPrivateKey')) {
-            return false;
-        }
-
-        $signer = resolve($signerClass);
-
-        if (! is_object($signer)) {
-            return false;
-        }
-
-        /** @var callable(): mixed $getter */
-        $getter = [$signer, 'configuredPrivateKey'];
-        $privateKey = $getter();
-
-        return $this->matchesServerPublicKey(
-            $expectedPublicKey ?? LicenseConfig::publicKey(),
-            is_string($privateKey) && mb_trim($privateKey) !== '' ? mb_trim($privateKey) : null,
-        );
-    }
-
-    /**
-     * Cryptographically verify that the local signing private key matches the trusted public key.
-     */
-    private function matchesServerPublicKey(?string $expectedPublicKey, ?string $privateKey): bool
-    {
-        if ($expectedPublicKey === null || $expectedPublicKey === '' || $privateKey === null) {
-            return false;
-        }
-
-        $expectedRaw = base64_decode($expectedPublicKey, true);
-
-        if ($expectedRaw === false || $expectedRaw === '' || mb_strlen($expectedRaw, '8bit') !== SODIUM_CRYPTO_SIGN_PUBLICKEYBYTES) {
-            return false;
-        }
-
-        $secretRaw = base64_decode($privateKey, true);
-
-        if ($secretRaw === false || $secretRaw === '' || mb_strlen($secretRaw, '8bit') !== SODIUM_CRYPTO_SIGN_SECRETKEYBYTES) {
-            return false;
-        }
-
-        return hash_equals($expectedRaw, sodium_crypto_sign_publickey_from_secretkey($secretRaw));
     }
 
     /**

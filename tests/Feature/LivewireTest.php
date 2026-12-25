@@ -124,3 +124,13 @@ it('redirects from license component if already activated', function (): void {
     Livewire::test('core::license')
         ->assertRedirect(route('login'));
 });
+
+it('rechecks activation when an old license form submits after activation', function (): void {
+    Http::fake();
+    $component = Livewire::test('core::license')->set('licenseKey', 'stale');
+    License::query()->create([
+        'key' => 'current', 'status' => 'valid', 'purchase_at' => now(), 'last_checked_at' => now(),
+    ]);
+    $component->call('activate')->assertRedirect(route('login'));
+    Http::assertNothingSent();
+});

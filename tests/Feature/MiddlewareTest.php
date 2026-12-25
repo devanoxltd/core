@@ -5,9 +5,17 @@ declare(strict_types=1);
 use Devanox\Core\Http\Middleware\InstallApp;
 use Devanox\Core\Http\Middleware\License as LicenseMiddleware;
 use Devanox\Core\Models\License;
+use Devanox\Core\Support\LicenseConfig;
+use Illuminate\Console\Events\CommandStarting;
+use Illuminate\Contracts\Queue\Job;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
+use Illuminate\Queue\Events\JobProcessing;
 use Illuminate\Support\Facades\File;
+use Illuminate\Support\Facades\Http;
+use Livewire\Livewire;
+use Symfony\Component\Console\Input\ArrayInput;
+use Symfony\Component\Console\Output\NullOutput;
 
 function withNonTestingEnvironment(callable $callback): void
 {
@@ -189,57 +197,155 @@ it('redirects license path when installed but license invalid', function (): voi
 });
 
 it('detects the genuine license server only when the module signer and matching ed25519 private key exist', function (): void {
-    $middleware = new LicenseMiddleware;
-    $check = new ReflectionMethod(LicenseMiddleware::class, 'isGenuineLicenseServer');
+    $check = new ReflectionMethod(LicenseConfig::class, 'isGenuineLicenseServer');
 
     $serverPair = sodium_crypto_sign_keypair();
     $serverPublic = base64_encode(sodium_crypto_sign_publickey($serverPair));
-    $serverPrivate = base64_encode(sodium_crypto_sign_secretkey($serverPair));
 
     $attackerPair = sodium_crypto_sign_keypair();
-    $attackerPrivate = base64_encode(sodium_crypto_sign_secretkey($attackerPair));
 
     $stub = new class
     {
-        public ?string $privateKey = null;
+        public ?string $signature = null;
 
-        public function configuredPrivateKey(): ?string
+        public function signIssuerChallenge(string $challenge): ?string
         {
-            return $this->privateKey;
+            return $this->signature;
         }
     };
 
     $stubClass = $stub::class;
     app()->instance($stubClass, $stub);
 
-    // Missing module class or missing configuredPrivateKey method fails closed
-    expect($check->invoke($middleware, 'Modules\\License\\MissingSigner', $serverPublic))->toBeFalse()
-        ->and($check->invoke($middleware, LicenseMiddleware::class, $serverPublic))->toBeFalse();
+    // Missing module class or missing challenge method fails closed
+    expect($check->invoke(null, 'Modules\\License\\MissingSigner', $serverPublic))->toBeFalse()
+        ->and($check->invoke(null, LicenseMiddleware::class, $serverPublic))->toBeFalse();
 
     // Missing or malformed public key fails closed
-    $stub->privateKey = $serverPrivate;
-    expect($check->invoke($middleware, $stubClass, null))->toBeFalse()
-        ->and($check->invoke($middleware, $stubClass, ''))->toBeFalse()
-        ->and($check->invoke($middleware, $stubClass, 'bad-public-key'))->toBeFalse();
+    expect($check->invoke(null, $stubClass, null))->toBeFalse()
+        ->and($check->invoke(null, $stubClass, ''))->toBeFalse()
+        ->and($check->invoke(null, $stubClass, 'bad-public-key'))->toBeFalse();
 
-    // Empty, malformed, or mismatched private key fails closed
-    $stub->privateKey = null;
-    expect($check->invoke($middleware, $stubClass, $serverPublic))->toBeFalse();
+    expect($check->invoke(null, $stubClass, $serverPublic))->toBeFalse();
 
-    $stub->privateKey = '   ';
-    expect($check->invoke($middleware, $stubClass, $serverPublic))->toBeFalse();
+    $stub->signature = 'invalid';
+    expect($check->invoke(null, $stubClass, $serverPublic))->toBeFalse();
 
-    $stub->privateKey = 'not-a-secret-key';
-    expect($check->invoke($middleware, $stubClass, $serverPublic))->toBeFalse();
+    $stub->signature = sodium_crypto_sign_detached('old challenge', sodium_crypto_sign_secretkey($attackerPair));
+    expect($check->invoke(null, $stubClass, $serverPublic))->toBeFalse();
 
-    $stub->privateKey = $attackerPrivate;
-    expect($check->invoke($middleware, $stubClass, $serverPublic))->toBeFalse();
-
-    // Matching private key passes
-    $stub->privateKey = $serverPrivate;
-    expect($check->invoke($middleware, $stubClass, $serverPublic))->toBeTrue();
+    $stub->signature = sodium_crypto_sign_detached('old challenge', sodium_crypto_sign_secretkey($serverPair));
+    expect($check->invoke(null, $stubClass, $serverPublic))->toBeFalse();
 
     // Non-object container binding fails closed
     app()->instance($stubClass, 'not-an-object');
-    expect($check->invoke($middleware, $stubClass, $serverPublic))->toBeFalse();
+    expect($check->invoke(null, $stubClass, $serverPublic))->toBeFalse();
+});
+
+it('checks the module independently of the application on each request', function (): void {
+    markAppInstalled();
+    License::query()->create(['key' => 'app', 'status' => 'valid', 'purchase_at' => now(), 'last_checked_at' => now()]);
+    $license = License::query()->create([
+        'key' => 'module', 'is_module' => true, 'module_name' => 'Reports',
+        'status' => 'valid', 'purchase_at' => now(), 'last_checked_at' => now(),
+    ]);
+
+    withNonTestingEnvironment(function () use ($license): void {
+        $request = Request::create('/reports');
+        $handle = fn (): Symfony\Component\HttpFoundation\Response => (new LicenseMiddleware)->handle($request, fn (): Response => new Response('OK'), 'Reports');
+        expect($handle()->getStatusCode())->toBe(200);
+        $license->update(['status' => 'invalid']);
+        expect($handle()->getStatusCode())->toBe(403);
+        $license->update(['status' => 'valid', 'expires_at' => now()->subMinute()]);
+        expect($handle()->getStatusCode())->toBe(403);
+        $license->delete();
+        expect($handle()->getStatusCode())->toBe(403);
+    });
+});
+
+it('recognizes the trusted issuer without licensing unrelated modules or checking itself remotely', function (): void {
+    $pair = sodium_crypto_sign_keypair();
+    $signer = new class
+    {
+        public ?string $key = null;
+
+        public function signIssuerChallenge(string $challenge): ?string
+        {
+            return $this->key === null ? null : sodium_crypto_sign_detached('core-issuer:' . $challenge, $this->key);
+        }
+    };
+    $signer->key = sodium_crypto_sign_secretkey($pair);
+
+    $class = 'Modules\\License\\App\\Services\\OfflineTokenSigner';
+    app()->instance($class, $signer);
+    $settings = new ReflectionProperty(LicenseConfig::class, 'settings');
+    $original = $settings->getValue();
+    $url = LicenseConfig::serverUrl();
+
+    try {
+        $settings->setValue(null, ['server_url' => $url, 'public_key' => base64_encode(sodium_crypto_sign_publickey($pair))]);
+        markAppInstalled();
+        withNonTestingEnvironment(function (): void {
+            $middleware = new LicenseMiddleware;
+            $request = Request::create('/api/license/health');
+            $next = fn (): Response => new Response('OK');
+            expect($middleware->handle($request, $next)->getStatusCode())->toBe(200)
+                ->and($middleware->handle($request, $next, 'License')->getStatusCode())->toBe(200)
+                ->and($middleware->handle($request, $next, 'Reports')->getStatusCode())->toBe(403);
+        });
+
+        foreach ([null, 'License'] as $name) {
+            License::query()->create(['key' => 'local-' . ($name ?? 'app'), 'is_module' => $name !== null, 'module_name' => $name]);
+        }
+
+        Http::fake();
+        $this->artisan('devanox:license-check', ['--force' => true])->assertSuccessful();
+        Http::assertNothingSent();
+        $signer->key = null;
+        expect(License::isValidLicense('License'))->toBeFalse();
+    } finally {
+        $settings->setValue(null, $original);
+    }
+});
+
+it('rechecks queued module work when the worker processes each job', function (): void {
+    markAppInstalled();
+    $job = Mockery::mock(Job::class);
+    $job->shouldReceive('payload')->andReturn([]);
+    $job->shouldReceive('resolveQueuedJobClass')->andReturn('Modules\\Reports\\App\\Jobs\\ExportReports');
+    $event = new JobProcessing('sync', $job);
+    $license = License::query()->create([
+        'key' => 'module', 'is_module' => true, 'module_name' => 'Reports', 'status' => 'valid',
+        'purchase_at' => now(), 'last_checked_at' => now(),
+    ]);
+
+    withNonTestingEnvironment(function () use ($event, $license): void {
+        event($event);
+        $license->update(['status' => 'invalid']);
+        expect(fn () => event($event))->toThrow(RuntimeException::class, 'Reports');
+    });
+});
+
+it('keeps application maintenance commands available without a module license', function (): void {
+    markAppInstalled();
+    $this->artisan('list')->assertSuccessful();
+    event(new CommandStarting('list', new ArrayInput([]), new NullOutput));
+});
+
+it('limits Livewire updates to the activation form after application access expires', function (): void {
+    markAppInstalled();
+    $page = $this->get(route('devanox.license.verify'))->assertOk();
+    $html = (string) $page->getContent();
+    expect(preg_match('/wire:snapshot="([^"]+)"/', $html, $matches))->toBe(1);
+    $activation = html_entity_decode($matches[1], ENT_QUOTES | ENT_SUBSTITUTE);
+    $component = Livewire::test('core::about');
+    $other = json_encode($component->snapshot, JSON_THROW_ON_ERROR);
+    $endpoint = Livewire::getUpdateUri();
+
+    withNonTestingEnvironment(function () use ($activation, $other, $endpoint): void {
+        $updates = static fn (string $snapshot): array => ['snapshot' => $snapshot, 'updates' => [], 'calls' => []];
+        $this->withSession(['_token' => 'test-csrf'])->withHeader('X-CSRF-TOKEN', 'test-csrf')->withHeader('X-Livewire', 'true')
+            ->postJson($endpoint, ['components' => [$updates($activation)]])->assertOk();
+        $this->postJson($endpoint, ['components' => [$updates($activation), $updates($other)]], ['Accept' => '*/*'])->assertForbidden();
+    });
 });

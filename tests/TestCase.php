@@ -86,10 +86,6 @@ abstract class TestCase extends Orchestra
             File::deleteDirectory($storagePath);
         }
 
-        if (is_dir(__DIR__ . '/../app/View')) {
-            File::deleteDirectory(__DIR__ . '/../app/View');
-        }
-
         if (is_dir(__DIR__ . '/../database/migrations/publishable')) {
             File::deleteDirectory(__DIR__ . '/../database/migrations/publishable');
         }

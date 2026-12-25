@@ -6,6 +6,7 @@ namespace Devanox\Core\Helpers;
 
 use Devanox\Core\Models\License;
 use Devanox\Core\Support\LicenseConfig;
+use Devanox\Core\Support\Module;
 use Exception;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Facades\Cache;
@@ -25,6 +26,7 @@ final class App
         $domain = self::resolveDomain();
 
         $response = Http::acceptJson()
+            ->withoutRedirecting()
             ->timeout(10)
             ->retry(3, 100, throw: false)
             ->post($verifyUrl, [
@@ -36,7 +38,17 @@ final class App
                 'include_offline_token' => true,
             ]);
 
-        if ($response->failed()) {
+        if (! $response->successful()) {
+            if (in_array($response->status(), [403, 404], true) && $response->json('status') === 'error') {
+                $current = License::query()->where('key', $licenseKey);
+
+                if ($moduleId === null) {
+                    $current->isCore()->update(['status' => 'invalid']);
+                } elseif ($localModuleName !== null && (Module::config($localModuleName)['id'] ?? null) === $moduleId) {
+                    $current->isModule($localModuleName)->update(['status' => 'invalid']);
+                }
+            }
+
             $message = $response->json('message');
             $message = is_string($message) ? $message : __('core::app.exception.error');
 
@@ -46,7 +58,7 @@ final class App
         /** @var object{status: string, data: object{id?: string, purchase_code?: string|null, type?: string, purchase_at?: string|null, support_until?: string|null, expires_at?: string|null, grace_until?: string|null, status?: string, module?: object{name?: string}|null, offline_token?: object{token?: string}|null}, message?: string}|null $responseData */
         $responseData = $response->object();
 
-        if ($responseData === null || ! isset($responseData->status) || $responseData->status !== 'success' || empty($responseData->data)) {
+        if ($responseData === null || ! isset($responseData->status) || $responseData->status !== 'success' || ! is_object($responseData->data ?? null)) {
             $message = $responseData->message ?? __('core::app.exception.error');
 
             throw new Exception(is_string($message) ? $message : __('core::app.exception.error'));
@@ -62,6 +74,10 @@ final class App
             ? mb_trim($localModuleName)
             : $serverModuleName;
 
+        if ($isModule && (! is_string($moduleName) || mb_trim($moduleName) === '')) {
+            throw new Exception(__('core::app.exception.error'));
+        }
+
         $offlineToken = property_exists($data, 'offline_token')
             && is_object($data->offline_token)
             && is_string($data->offline_token->token ?? null)
@@ -73,9 +89,8 @@ final class App
 
         /** @var License|null $license */
         $license = License::query()
-            ->when($isModule && ! in_array($moduleName, [null, '', '0'], true), fn (Builder $query): Builder => $query->isModule((string) $moduleName))
+            ->when($isModule, fn (Builder $query): Builder => $query->isModule((string) $moduleName))
             ->unless($isModule, fn (Builder $query): Builder => $query->isCore())
-            ->when($isModule && in_array($moduleName, [null, '', '0'], true), fn (Builder $query): Builder => $query->where('key', $licenseKey))
             ->first();
 
         if (! $license instanceof License) {
@@ -83,7 +98,7 @@ final class App
             $license = License::query()
                 ->where('key', $newKey)
                 ->when(
-                    $isModule && ! in_array($moduleName, [null, '', '0'], true),
+                    $isModule,
                     fn (Builder $query): Builder => $query
                         ->where('is_module', true)
                         ->where(function (Builder $inner) use ($moduleName, $serverModuleName): void {
@@ -116,9 +131,15 @@ final class App
             'module_name' => $moduleName,
             'status' => $data->status ?? 'valid',
             'last_checked_at' => now(),
-        ])->save();
+        ]);
 
-        if ($previousKey !== null) {
+        if (! $license->acceptsVerification($data)) {
+            throw new Exception(__('core::app.exception.error'));
+        }
+
+        $license->save();
+
+        if ($previousKey !== null && ! License::query()->where('key', $previousKey)->exists()) {
             self::deactivateLicenseKey($previousKey, $moduleId);
         }
 
@@ -138,6 +159,7 @@ final class App
     {
         try {
             $response = Http::acceptJson()
+                ->withoutRedirecting()
                 ->timeout(10)
                 ->post(LicenseConfig::serverUrl() . '/api/license/deactivate', [
                     'application_id' => config('app.id'),
@@ -270,7 +292,7 @@ final class App
 
         $payloadDomain = $payload['domain'] ?? null;
 
-        if ($expectedDomain !== null && (! is_string($payloadDomain) || mb_strtolower($payloadDomain) !== mb_strtolower($expectedDomain))) {
+        if ($expectedDomain !== null && (! is_string($payloadDomain) || self::canonicalDomain($payloadDomain) !== self::canonicalDomain($expectedDomain))) {
             return null;
         }
 
@@ -282,6 +304,17 @@ final class App
         }
 
         return $normalized;
+    }
+
+    private static function canonicalDomain(string $domain): string
+    {
+        $host = mb_strtolower(mb_trim(mb_rtrim($domain, '.'), '[]'));
+
+        if (filter_var($host, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6) !== false) {
+            $host = (string) inet_ntop((string) inet_pton($host));
+        }
+
+        return $host;
     }
 
     private static function resolveDomain(): string

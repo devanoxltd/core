@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use Devanox\Core\Events\ModuleDisabled;
 use Devanox\Core\Events\ModuleEnabled;
+use Devanox\Core\Models\License;
 use Devanox\Core\Support\LicenseConfig;
 use Devanox\Core\Support\Module;
 use Illuminate\Http\Client\Request;
@@ -131,6 +132,10 @@ it('enables a module', function (): void {
 
     createFakeModule('EnableMe', ['id' => 'enable-me'], false);
 
+    License::query()->create([
+        'key' => 'module-key', 'is_module' => true, 'module_name' => 'EnableMe',
+        'status' => 'valid', 'purchase_at' => now(), 'last_checked_at' => now(),
+    ]);
     Module::enable('EnableMe');
 
     expect(Module::isEnabled('EnableMe'))->toBeTrue();
@@ -228,4 +233,10 @@ it('returns null registration check for invalid module', function (): void {
     createFakeModule('InvalidReg', ['version' => '1.0.0'], true);
 
     expect(Module::isRegisterForApp('InvalidReg'))->toBeNull();
+});
+
+it('refuses to enable an unlicensed module without changing its marker', function (): void {
+    createFakeModule('Reports', ['id' => '9a442a19-03bf-49fa-bdd9-0978766e81e6']);
+    expect(fn () => Module::enable('Reports'))->toThrow(RuntimeException::class, 'valid license')
+        ->and(Module::isEnabled('Reports'))->toBeFalse();
 });

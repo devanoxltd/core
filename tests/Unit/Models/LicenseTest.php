@@ -250,3 +250,41 @@ it('casts boolean and datetime attributes', function (): void {
         ->and($license->purchase_at)->toBeInstanceOf(Carbon::class)
         ->and($license->support_until)->toBeInstanceOf(Carbon::class);
 });
+
+it('requests a fresh certificate when the stored signature cannot be verified', function (): void {
+    $license = new License(['signature' => 'invalid.token.signature', 'last_checked_at' => now()]);
+
+    expect($license->needsRefresh())->toBeTrue();
+});
+
+it('binds signed access to the exact application or installed module and canonical domain', function (): void {
+    $settings = new ReflectionProperty(LicenseConfig::class, 'settings');
+    $original = $settings->getValue();
+    $pair = sodium_crypto_sign_keypair();
+    config(['app.id' => 'demo', 'app.url' => 'https://[0:0:0:0:0:0:0:1]']);
+    createFakeModule('Reports', ['id' => 'reports']);
+    $encode = static fn (string $value): string => mb_rtrim(strtr(base64_encode($value), '+/', '-_'), '=');
+    $input = $encode('{"alg":"EdDSA","typ":"CLV","kid":"test"}') . '.' . $encode(json_encode([
+        'product' => 'demo', 'module' => 'reports', 'domain' => '::1', 'status' => 'active', 'exp' => now()->addDay()->timestamp,
+    ], JSON_THROW_ON_ERROR));
+    $license = new License([
+        'key' => 'module', 'status' => 'valid', 'purchase_at' => now(), 'is_module' => true, 'module_name' => 'Reports',
+        'signature' => $input . '.' . $encode(sodium_crypto_sign_detached($input, sodium_crypto_sign_secretkey($pair))),
+    ]);
+
+    try {
+        $settings->setValue(null, ['public_key' => base64_encode(sodium_crypto_sign_publickey($pair)), 'key_id' => 'test']);
+        expect($license->isValid())->toBeTrue();
+        config(['app.url' => 'https://[::1]']);
+        $license->module_name = 'Missing';
+        expect($license->isValid())->toBeFalse();
+        $license->is_module = false;
+        expect($license->isValid())->toBeFalse();
+        $license->is_module = true;
+        $license->module_name = 'Reports';
+        config(['app.id' => null]);
+        expect($license->isValid())->toBeFalse();
+    } finally {
+        $settings->setValue(null, $original);
+    }
+});

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use Devanox\Core\Events\ModuleDisabled;
 use Devanox\Core\Events\ModuleEnabled;
+use Devanox\Core\Models\License;
 use Devanox\Core\Support\Module;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\File;
@@ -96,6 +97,10 @@ it('enables a module and fires event', function (): void {
     Event::fake();
     createFakeModule('ToEnableModule', [], false);
 
+    License::query()->create([
+        'key' => 'module-key', 'is_module' => true, 'module_name' => 'ToEnableModule',
+        'status' => 'valid', 'purchase_at' => now(), 'last_checked_at' => now(),
+    ]);
     Module::enable('ToEnableModule');
 
     expect(Module::isEnabled('ToEnableModule'))->toBeTrue();

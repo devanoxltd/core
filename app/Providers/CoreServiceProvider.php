@@ -29,20 +29,29 @@ use Devanox\Core\Listeners\Tenant\DatabaseCreated as TenantDatabaseCreatedListen
 use Devanox\Core\Support\LicenseConfig;
 use Devanox\Core\Support\Module;
 use Devanox\Core\Support\Tenancy;
+use Illuminate\Console\Application as ConsoleApplication;
+use Illuminate\Console\Events\ArtisanStarting;
+use Illuminate\Console\Events\CommandStarting;
 use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Contracts\Foundation\Application;
 use Illuminate\Contracts\Http\Kernel;
 use Illuminate\Foundation\Console\AboutCommand;
 use Illuminate\Foundation\Http\Kernel as HttpKernel;
+use Illuminate\Queue\Events\JobProcessing;
 use Illuminate\Support\Facades\Blade;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\ServiceProvider;
 use Livewire\Livewire;
+use RuntimeException;
 
+use function Devanox\Core\Helpers\isAppInstalled;
+use function Devanox\Core\Helpers\isLicenseValid;
 use function Devanox\Core\Helpers\tenant;
 
 final class CoreServiceProvider extends ServiceProvider
 {
+    private ?ConsoleApplication $artisan = null;
+
     private string $packageNameLower = 'core';
 
     /**
@@ -159,9 +168,9 @@ final class CoreServiceProvider extends ServiceProvider
 
         $schedule = $this->app->make(Schedule::class);
         $event = $schedule->command('devanox:license-check')
-            ->dailyAt('08:00')
-            ->timezone('UTC')
-            ->environments(['production'])
+            ->hourly()
+            ->withoutOverlapping()
+            ->environments(['production', 'staging', 'local'])
             ->runInBackground();
 
         $event->pingBefore(LicenseConfig::serverUrl() . '/api/license/health');
@@ -268,6 +277,13 @@ final class CoreServiceProvider extends ServiceProvider
 
     private function registerLivewireComponents(): void
     {
+        Livewire::addPersistentMiddleware([License::class]);
+        Livewire::listen('snapshot-verified', static function (array $snapshot): void {
+            if (request()->attributes->get(License::ACTIVATION_ONLY)) {
+                abort_unless(data_get($snapshot, 'memo.name') === 'core::license', 403);
+            }
+        });
+
         $classDirectory = __DIR__ . '/../Livewire';
         $viewDirectory = __DIR__ . '/../../resources/views/livewire';
 
@@ -288,8 +304,35 @@ final class CoreServiceProvider extends ServiceProvider
         }
     }
 
+    private function ensureModuleLicense(string $class): void
+    {
+        if (! str_starts_with($class, 'Modules\\') || ! isAppInstalled() || $this->app->runningUnitTests()) {
+            return;
+        }
+
+        $module = explode('\\', $class, 3)[1];
+
+        if (! isLicenseValid($module)) {
+            throw new RuntimeException(__('core::module.commands.enable.invalid_license', ['module' => $module]));
+        }
+    }
+
     private function registerEventListeners(): void
     {
+        Event::listen(ArtisanStarting::class, function (ArtisanStarting $event): void {
+            $this->artisan = $event->artisan;
+        });
+
+        Event::listen(CommandStarting::class, function (CommandStarting $event): void {
+            if ($this->artisan?->has($event->command)) {
+                $this->ensureModuleLicense($this->artisan->get($event->command)::class);
+            }
+        });
+
+        Event::listen(JobProcessing::class, function (JobProcessing $event): void {
+            $this->ensureModuleLicense($event->job->resolveQueuedJobClass());
+        });
+
         if (! $this->isTenancyEnabled()) {
             return;
         }

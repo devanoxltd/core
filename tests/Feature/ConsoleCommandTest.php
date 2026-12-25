@@ -441,7 +441,8 @@ it('checks license status successfully', function (): void {
                 'purchase_at' => '2025-01-01 00:00:00',
                 'support_until' => '2026-01-01 00:00:00',
                 'status' => 'valid',
-                'offline_token' => ['token' => 'hdr.pld.sig'],
+                'offline_token' => ['token' => signedTestCertificate()],
+                'uuid' => 'test-subject',
             ],
         ]), 200, ['Content-Type' => 'application/json']),
     ]);
@@ -742,3 +743,27 @@ it('checks pending migrations for tenant', function (): void {
 
     tenancy()->unsetTenant();
 });
+
+it('refreshes a one-day license before its offline window closes without forcing', function (): void {
+    Http::fake(['*' => Http::response(['status' => 'success', 'data' => ['status' => 'valid']])]);
+    $license = License::query()->create([
+        'key' => 'short-window', 'purchase_at' => now()->subWeek(), 'status' => 'valid',
+        'last_checked_at' => now()->subHours(21),
+    ]);
+
+    $this->artisan('devanox:license-check')->assertSuccessful();
+    Http::assertSentCount(1);
+    expect($license->refresh()->last_checked_at->timestamp)->toBe(now()->timestamp);
+});
+
+it('keeps the last certificate and check time on an unusable refresh', function (?array $token): void {
+    $license = License::query()->create([
+        'key' => 'original', 'status' => 'valid', 'purchase_at' => now(), 'last_checked_at' => now()->subDays(2),
+        'signature' => 'prior-certificate',
+    ]);
+    $checked = $license->last_checked_at;
+    Http::fake(['*' => Http::response(['status' => 'success', 'data' => ['status' => 'valid', 'offline_token' => $token]])]);
+    $this->artisan('devanox:license-check')->assertFailed();
+    expect($license->refresh()->signature)->toBe('prior-certificate')
+        ->and($license->last_checked_at)->toEqual($checked);
+})->with([null, [['token' => 'broken']]]);

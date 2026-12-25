@@ -18,6 +18,7 @@ use Illuminate\Support\Str;
 use RuntimeException;
 use stdClass;
 
+use function Devanox\Core\Helpers\isLicenseValid;
 use function Devanox\Core\Helpers\tenant;
 
 final class Module
@@ -204,6 +205,10 @@ final class Module
         $path = self::path($module, true, true);
 
         if (! file_exists($path)) {
+            if (! isLicenseValid($module)) {
+                throw new RuntimeException(__('core::module.commands.enable.invalid_license', ['module' => $module]));
+            }
+
             touch($path);
             Artisan::call('migrate', [
                 '--path' => str(self::pathFor($module, 'migrations'))->replace(base_path(DIRECTORY_SEPARATOR), '')->__toString(),

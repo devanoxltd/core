@@ -10,6 +10,7 @@ use Devanox\Core\Support\LicenseConfig;
 use Devanox\Core\Support\Tenancy;
 use Illuminate\Contracts\Http\Kernel;
 use Illuminate\Support\Facades\Artisan;
+use Illuminate\Support\Facades\Blade;
 use Modules\ProviderModule\App\Providers\ProviderModuleServiceProvider;
 
 it('resolves the core singleton', function (): void {
@@ -24,7 +25,7 @@ it('merges the package config and keeps licensing config read-only', function ()
     expect(config('core.php'))->toBe('8.5.0')
         ->and(config('core.url.server'))->toBeNull()
         ->and(config('core.license'))->toBeNull()
-        ->and(LicenseConfig::serverUrl())->toBe('https://devanox-activate.test')
+        ->and(LicenseConfig::serverUrl())->toBe('https://catalyst-laravel.test')
         ->and(LicenseConfig::offlineGraceDays())->toBe(1);
 });
 
@@ -139,26 +140,21 @@ it('registers blade components when directory exists', function (): void {
     $componentPath = __DIR__ . '/../../app/View/Components';
     $anonymousComponentPath = __DIR__ . '/../../resources/views/components';
 
-    if (! is_dir($componentPath)) {
-        mkdir($componentPath, 0o755, true);
-    }
+    $created = [];
 
-    if (! is_dir($anonymousComponentPath)) {
-        mkdir($anonymousComponentPath, 0o755, true);
-    }
+    try {
+        foreach ([dirname($componentPath), $componentPath, $anonymousComponentPath] as $path) {
+            if (! is_dir($path) && mkdir($path, 0o755)) {
+                $created[] = $path;
+            }
+        }
 
-    $provider = new CoreServiceProvider($this->app);
-    $provider->boot();
-
-    expect(true)->toBeTrue();
-
-    // Clean up
-    if (is_dir($componentPath)) {
-        @rmdir($componentPath);
-    }
-
-    if (is_dir($anonymousComponentPath)) {
-        @rmdir($anonymousComponentPath);
+        new CoreServiceProvider($this->app)->boot();
+        expect(Blade::getClassComponentNamespaces())->toContain('Devanox\\Core\\View\\Components');
+    } finally {
+        foreach (array_reverse($created) as $path) {
+            rmdir($path);
+        }
     }
 });
 

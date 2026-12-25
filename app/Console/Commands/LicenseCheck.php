@@ -40,13 +40,18 @@ final class LicenseCheck extends Command
             warning(__('core::app.commands.license_check.deleted_garbage', ['count' => $deletedCount]));
         }
 
-        $licenses = License::query()->cursor();
+        $query = License::query();
+
+        if (LicenseConfig::isIssuerFor(null)) {
+            $query->where('is_module', true)->where('module_name', '!=', 'License');
+        }
+
+        $licenses = $query->cursor();
         $checkedCount = 0;
         $hasErrors = false;
 
         foreach ($licenses as $license) {
-            // Skip if checked in the last 24 hours unless --force is passed
-            if (! $this->option('force') && $license->last_checked_at?->greaterThan(now()->subDay())) {
+            if (! $this->option('force') && ! $license->needsRefresh()) {
                 warning(__('core::app.commands.license_check.skipped_recent', ['id' => $license->id]));
 
                 continue;
@@ -94,6 +99,7 @@ final class LicenseCheck extends Command
             }
 
             $response = Http::acceptJson()
+                ->withoutRedirecting()
                 ->timeout(10)
                 ->retry(3, 100, throw: false)
                 ->post($verifyUrl, [
@@ -120,7 +126,7 @@ final class LicenseCheck extends Command
                 return false;
             }
 
-            if ($response->failed() || $response->json('status') !== 'success') {
+            if (! $response->successful() || $response->json('status') !== 'success') {
                 warning(__('core::app.commands.license_check.unexpected_response'));
 
                 return false;
@@ -130,7 +136,7 @@ final class LicenseCheck extends Command
             $responseObj = $response->object();
             $data = is_object($responseObj) && property_exists($responseObj, 'data') ? $responseObj->data : null;
 
-            if (empty($data)) {
+            if (! is_object($data)) {
                 warning(__('core::app.commands.license_check.invalid_response_data'));
 
                 return false;
@@ -143,7 +149,7 @@ final class LicenseCheck extends Command
                 ? $data->offline_token->token
                 : null;
 
-            $license->update([
+            $license->fill([
                 'status' => $data->status ?? 'valid',
                 'purchase_code' => $data->purchase_code ?? $license->purchase_code,
                 'type' => $data->type ?? $license->type,
@@ -151,9 +157,17 @@ final class LicenseCheck extends Command
                 'support_until' => property_exists($data, 'support_until') ? $data->support_until : $license->support_until,
                 'expires_at' => property_exists($data, 'expires_at') ? $data->expires_at : $license->expires_at,
                 'grace_until' => property_exists($data, 'grace_until') ? $data->grace_until : $license->grace_until,
-                'signature' => $offlineToken ?? $license->signature,
+                'signature' => $offlineToken,
                 'last_checked_at' => now(),
             ]);
+
+            if (! $license->acceptsVerification($data)) {
+                warning(__('core::app.commands.license_check.invalid_response_data'));
+
+                return false;
+            }
+
+            $license->save();
             Cache::forget($license->is_module ? 'license.valid.' . $license->module_name : 'license.valid.core');
 
             info(__('core::app.commands.license_check.checked', ['id' => $license->id]));
