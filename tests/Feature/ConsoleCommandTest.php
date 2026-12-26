@@ -786,7 +786,7 @@ it('keeps the last certificate and check time on an unusable refresh', function 
         ->and($license->last_checked_at)->toEqual($checked);
 })->with([null, [['token' => 'broken']]]);
 
-it('distributes stable UTC slots and sends only one normal refresh per day', function (): void {
+it('distributes stable UTC slots and sends only one normal refresh per day', function (int $days): void {
     $hours = [];
 
     foreach (range(1, 48) as $host) {
@@ -801,18 +801,18 @@ it('distributes stable UTC slots and sends only one normal refresh per day', fun
     $this->travelTo(today('UTC')->setHour($hour));
     License::query()->create(signedAttributes([
         'key' => 'daily', 'status' => 'valid', 'last_checked_at' => now(),
-        'signature' => signedTestCertificate('daily', null, ['exp' => now()->addDays(7)->timestamp]),
+        'signature' => signedTestCertificate('daily', null, ['exp' => now()->addDays($days)->timestamp]),
     ]));
-    Http::fake(static fn () => Http::response(signedResponse('daily', null, ['exp' => now()->addDays(7)->timestamp])));
+    Http::fake(static fn () => Http::response(signedResponse('daily', null, ['exp' => now()->addDays($days)->timestamp])));
 
-    foreach (range(1, 47) as $tick) {
+    foreach (range(1, 49) as $tick) {
         $this->travel(1)->hour();
         $this->artisan('devanox:license-check')->assertSuccessful();
         Http::assertSentCount(intdiv($tick, 24));
     }
 
     Http::assertSent(fn (Request $request): bool => $request['refresh'] === true && $request['activation_id'] === 1);
-});
+})->with([1, 7]);
 
 it('backs off under a scoped lock without renewing offline access until recovery', function (): void {
     $this->freezeTime();

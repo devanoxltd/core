@@ -74,21 +74,22 @@ it('creates a core license on successful verification', function (): void {
 });
 
 it('creates a module license on successful verification', function (): void {
-    createFakeModule('TestModule', ['id' => TEST_MODULE_ID]);
+    $moduleId = 'db9bcc1d-0b1a-4b60-9b2c-e660962fb7f8';
+    createFakeModule('TestModule', ['id' => $moduleId]);
     fakeVerifyResponse([
         'status' => 'success',
         'data' => [
-            ...signedResponse('module-license-id', TEST_MODULE_ID)['data'],
+            ...signedResponse('module-license-id', $moduleId)['data'],
             'purchase_code' => 'PC456',
             'type' => 'regular',
             'purchase_at' => '2025-01-01 00:00:00',
             'support_until' => '2026-01-01 00:00:00',
             'status' => 'valid',
-            'module' => ['id' => TEST_MODULE_ID, 'name' => 'TestModule'],
+            'module' => ['id' => $moduleId, 'name' => 'TestModule'],
         ],
     ]);
 
-    [$license, $response] = App::verifyLicense('module-license-id', TEST_MODULE_ID);
+    [$license, $response] = App::verifyLicense('module-license-id', $moduleId);
 
     expect($license)->toBeInstanceOf(License::class)
         ->and($license->key)->toBe('module-license-id')

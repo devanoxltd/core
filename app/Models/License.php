@@ -151,13 +151,15 @@ final class License extends Model
 
         $now = now('UTC');
 
-        if ($now->hour >= self::verificationHour() && $this->last_checked_at->lt($now->copy()->startOfDay())) {
-            return true;
+        if ($this->last_checked_at->gte($now->copy()->startOfDay())) {
+            return false;
         }
 
-        // Short certificates may expire before the next hourly tick.
-        return is_int($claims['exp']) && $claims['exp'] <= $now->timestamp + 3600
-            && $this->last_checked_at->lte($now->subHours(23));
+        $slot = $now->copy()->setTime(self::verificationHour(), 0);
+
+        return $now->gte($slot)
+            || (is_int($claims['exp']) && $claims['exp'] < $slot->getTimestamp()
+                && $claims['exp'] <= $now->addHour()->getTimestamp());
     }
 
     public function invalidate(): void

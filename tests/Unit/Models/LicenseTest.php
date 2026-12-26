@@ -330,6 +330,7 @@ it('recreates the verifier schema after rolling back the fresh installation', fu
 });
 
 it('refreshes a valid short certificate before the last hourly check', function (): void {
+    $this->travelTo(today('UTC')->setTime(12, 30));
     $record = new License(signedAttributes(['key' => 'short', 'last_checked_at' => now(), 'status' => 'valid']));
     $this->travel(23)->hours();
     expect($record->isValid())->toBeTrue()->and($record->needsRefresh())->toBeTrue();
