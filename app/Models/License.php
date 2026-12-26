@@ -72,9 +72,9 @@ final class License extends Model
     {
         $appId = config('app.id');
         $url = config('app.url');
-        $installation = (is_string($appId) ? $appId : '') . '|' . (is_string($url) ? $url : '');
+        $installation = (is_string($appId) || is_int($appId) ? (string) $appId : '') . '|' . (is_string($url) ? $url : '');
 
-        return (8 + (crc32(mb_strtolower($installation)) % 24)) % 24;
+        return crc32(mb_strtolower($installation)) % 24;
     }
 
     /**
@@ -149,20 +149,15 @@ final class License extends Model
             return true;
         }
 
-        $expires = $claims['exp'];
+        $now = now('UTC');
 
-        if (is_int($expires) && $expires <= now()->getTimestamp() + 3600) {
+        if ($now->hour >= self::verificationHour() && $this->last_checked_at->lt($now->copy()->startOfDay())) {
             return true;
         }
 
-        $slot = now('UTC')->setTime(self::verificationHour(), 0);
-
-        if ($slot->isFuture()) {
-            $slot = $slot->subDay();
-        }
-
-        return $this->last_checked_at->lt($slot)
-            && $this->last_checked_at->lte(now()->subDay());
+        // Short certificates may expire before the next hourly tick.
+        return is_int($claims['exp']) && $claims['exp'] <= $now->timestamp + 3600
+            && $this->last_checked_at->lte($now->subHours(23));
     }
 
     public function invalidate(): void
@@ -220,7 +215,6 @@ final class License extends Model
     {
         if (empty($this->key) || ! in_array($this->status, ['valid', 'active'], true)
             || $this->purchase_at === null || $this->last_checked_at === null
-            || $this->last_checked_at->getTimestamp() + 604800 <= now()->timestamp
             || ! is_string($this->signature) || $this->signature === '') {
             return null;
         }

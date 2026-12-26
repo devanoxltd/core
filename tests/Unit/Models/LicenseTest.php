@@ -304,7 +304,7 @@ it('rejects signed claims outside the scope or offline window', function (string
     ]));
     expect($record->isValid())->toBeFalse()->and($record->verifiedFeatures())->toBe([]);
 })->with([
-    ['product', 'bad-id'], ['grace_until', false], ['exp', 'late'], ['activation_id', null], ['activation_id', 2], ['activation_id', '1'],
+    ['product', 'bad-id'], ['grace_until', false], ['exp', 'late'], ['ttl_days', null], ['ttl_days', 366], ['ttl_days', 0], ['ttl_days', '30'], ['activation_id', null], ['activation_id', 2], ['activation_id', '1'],
     ['status', 'suspended'], ['sub', TEST_APP_ID], ['module', TEST_APP_ID], ['product', TEST_SUBJECT],
     ['domain', 'different.test'], ['iat', 'invalid'], ['key_hash', hash('sha256', 'other')],
 ]);
@@ -333,4 +333,19 @@ it('refreshes a valid short certificate before the last hourly check', function 
     $record = new License(signedAttributes(['key' => 'short', 'last_checked_at' => now(), 'status' => 'valid']));
     $this->travel(23)->hours();
     expect($record->isValid())->toBeTrue()->and($record->needsRefresh())->toBeTrue();
+});
+
+it('does not repeat a routine check after a late success or a deadline-capped response', function (): void {
+    signedTestCertificate('late');
+    $this->travelTo(today('UTC')->setHour(License::verificationHour())->addMinutes(10));
+    $record = new License(signedAttributes([
+        'key' => 'late', 'status' => 'valid', 'last_checked_at' => now(),
+        'signature' => signedTestCertificate('late', null, ['exp' => now()->addMinutes(40)->timestamp]),
+    ]));
+    expect($record->needsRefresh())->toBeFalse();
+    $record->signature = signedTestCertificate('late', null, ['exp' => now()->addDays(7)->timestamp]);
+    $this->travelTo(now('UTC')->addDay()->startOfHour()->subSecond());
+    expect($record->needsRefresh())->toBeFalse();
+    $this->travel(1)->second();
+    expect($record->needsRefresh())->toBeTrue();
 });

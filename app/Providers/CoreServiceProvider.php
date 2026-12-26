@@ -195,8 +195,9 @@ final class CoreServiceProvider extends ServiceProvider
 
         $schedule = $this->app->make(Schedule::class);
         $schedule->command('devanox:license-check')
+            ->timezone('UTC')
             ->hourly()
-            ->withoutOverlapping()
+            ->withoutOverlapping(60)
             ->environments(['production', 'staging', 'local'])
             ->runInBackground();
     }

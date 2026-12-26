@@ -313,8 +313,11 @@ final class App
             return null;
         }
 
-        if (! is_int($payload['iat'] ?? null) || $payload['iat'] > $now + 300
-            || $payload['exp'] <= $payload['iat'] || $payload['exp'] - $payload['iat'] > 604800
+        $ttlDays = array_key_exists('ttl_days', $payload) ? $payload['ttl_days'] : 7;
+
+        if (! is_int($ttlDays) || $ttlDays < 1 || $ttlDays > 365
+            || ! is_int($payload['iat'] ?? null) || $payload['iat'] > $now + 300
+            || $payload['exp'] <= $payload['iat'] || $ttlDays * 86400 < $payload['exp'] - $payload['iat']
             || ($payload['status'] ?? null) !== 'active'
             || ! is_int($payload['activation_id'] ?? null) || $payload['activation_id'] < 1
             || ! is_string($payload['key_hash'] ?? null) || ! preg_match('/\A[a-f0-9]{64}\z/', $payload['key_hash'])

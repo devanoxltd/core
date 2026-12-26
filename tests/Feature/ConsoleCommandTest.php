@@ -797,7 +797,7 @@ it('distributes stable UTC slots and sends only one normal refresh per day', fun
     expect(count(array_unique($hours)))->toBeGreaterThan(12);
     signedTestCertificate('daily');
     $hour = License::verificationHour();
-    expect($hour)->toBe((8 + crc32(mb_strtolower(TEST_APP_ID . '|https://example.com')) % 24) % 24);
+    expect($hour)->toBe(crc32(mb_strtolower(TEST_APP_ID . '|https://example.com')) % 24);
     $this->travelTo(today('UTC')->setHour($hour));
     License::query()->create(signedAttributes([
         'key' => 'daily', 'status' => 'valid', 'last_checked_at' => now(),
