@@ -98,7 +98,7 @@ final class LicenseCheck extends Command
                 if (! $success) {
                     $delay = [3600, 7200, 14400, 21600][min(3, $current->refresh_failures)];
                     $current->commitResult([
-                        'refresh_after' => now()->addSeconds(random_int((int) ($delay * 0.75), $delay)),
+                        'refresh_after' => now()->addSeconds($delay - random_int(0, (int) ($delay / 4))),
                         'refresh_failures' => min(4, $current->refresh_failures + 1),
                     ]);
                 }
