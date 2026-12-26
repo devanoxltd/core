@@ -27,7 +27,7 @@ pest()->extend(TestCase::class)
 pest()->project()->github('devanoxltd/core');
 
 if (! isset($_SERVER['TEST_TOKEN'])) {
-    $tempPath = __DIR__ . '/temp';
+    $tempPath = __DIR__ . '/temp/storage-' . getmypid();
 
     if (is_dir($tempPath)) {
         (new Filesystem)->cleanDirectory($tempPath);
@@ -102,26 +102,66 @@ if (! function_exists('cleanModulesDirectory')) {
     }
 }
 
-function signedTestCertificate(?string $module = null): string
+const TEST_APP_ID = 'eafe45ab-d18f-4d19-988e-f7975f673b12';
+const TEST_MODULE_ID = 'bbbc6aac-f8b4-45ca-8079-05ad401a20e1';
+const TEST_SUBJECT = '8fb15552-b087-4f93-982b-77626c90651d';
+
+function signedTestCertificate(string $key, ?string $module = null, array $overrides = []): string
 {
     $settings = new ReflectionProperty(LicenseConfig::class, 'settings');
     $url = LicenseConfig::serverUrl();
     $original = $settings->getValue();
-    $pair = sodium_crypto_sign_keypair();
+
+    if (! app()->bound('test.license.pair')) {
+        app()->instance('test.license.pair', sodium_crypto_sign_keypair());
+        test()->beforeApplicationDestroyed(static function () use ($settings, $original): void {
+            $settings->setValue(null, $original);
+        });
+    }
+
+    $pair = resolve('test.license.pair');
     $settings->setValue(null, [
-        'server_url' => $url,
-        'public_key' => base64_encode(sodium_crypto_sign_publickey($pair)),
-        'key_id' => 'test',
+        'server_url' => $url, 'public_key' => base64_encode(sodium_crypto_sign_publickey($pair)), 'key_id' => 'test',
     ]);
-    test()->beforeApplicationDestroyed(static function () use ($settings, $original): void {
-        $settings->setValue(null, $original);
-    });
-    config(['app.id' => 'app-id', 'app.url' => 'https://example.com']);
+    config(['app.id' => TEST_APP_ID, 'app.url' => 'https://example.com']);
     $encode = static fn (string $value): string => mb_rtrim(strtr(base64_encode($value), '+/', '-_'), '=');
     $input = $encode('{"alg":"EdDSA","typ":"CLV","kid":"test"}') . '.' . $encode(json_encode([
-        'product' => 'app-id', 'module' => $module, 'domain' => 'example.com', 'status' => 'active',
-        'sub' => 'test-subject', 'exp' => now()->addDay()->timestamp,
+        'product' => TEST_APP_ID, 'module' => $module, 'domain' => 'example.com', 'status' => 'active',
+        'sub' => TEST_SUBJECT, 'key_hash' => hash('sha256', $key), 'activation_id' => 1,
+        'iat' => now()->timestamp, 'exp' => now()->addDay()->timestamp, 'license_exp' => null, 'grace_until' => null,
+        ...$overrides,
     ], JSON_THROW_ON_ERROR));
 
     return $input . '.' . $encode(sodium_crypto_sign_detached($input, sodium_crypto_sign_secretkey($pair)));
+}
+
+function signedAttributes(array $attributes): array
+{
+    $moduleId = null;
+
+    if ($name = $attributes['module_name'] ?? null) {
+        $moduleId = Module::config($name)['id'] ?? null;
+
+        if (! Str::isUuid($moduleId)) {
+            $moduleId = (string) Str::uuid();
+            createFakeModule($name, [...Module::config($name), 'id' => $moduleId], Module::isEnabled($name));
+        }
+    }
+
+    return [
+        'license_uuid' => TEST_SUBJECT, 'activation_id' => 1, 'purchase_at' => now(),
+        'signature' => signedTestCertificate($attributes['key'], $moduleId, [
+            'license_exp' => ($attributes['expires_at'] ?? null)?->timestamp,
+            'grace_until' => ($attributes['grace_until'] ?? null)?->timestamp,
+        ]),
+        ...$attributes,
+    ];
+}
+
+function signedResponse(string $key, ?string $module = null, array $claims = []): array
+{
+    return ['status' => 'success', 'data' => [
+        'id' => $key, 'uuid' => TEST_SUBJECT, 'activation_id' => 1, 'status' => 'valid',
+        'offline_token' => ['token' => signedTestCertificate($key, $module, $claims)],
+    ]];
 }

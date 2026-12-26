@@ -5,15 +5,24 @@ declare(strict_types=1);
 use Devanox\Core\Http\Middleware\InstallApp;
 use Devanox\Core\Http\Middleware\License as LicenseMiddleware;
 use Devanox\Core\Models\License;
+use Devanox\Core\Providers\CoreServiceProvider;
 use Devanox\Core\Support\LicenseConfig;
+use Devanox\Core\Support\Module;
 use Illuminate\Console\Events\CommandStarting;
 use Illuminate\Contracts\Queue\Job;
+use Illuminate\Events\CallQueuedListener;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
+use Illuminate\Mail\SendQueuedMailable;
+use Illuminate\Notifications\SendQueuedNotifications;
+use Illuminate\Queue\CallQueuedClosure;
 use Illuminate\Queue\Events\JobProcessing;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Queue;
+use Illuminate\Support\Facades\Route;
 use Livewire\Livewire;
+use Livewire\Mechanisms\HandleRequests\EndpointResolver;
 use Symfony\Component\Console\Input\ArrayInput;
 use Symfony\Component\Console\Output\NullOutput;
 
@@ -129,13 +138,13 @@ it('redirects to license route when app is installed but not licensed', function
 
 it('lets requests through when license is valid', function (): void {
     markAppInstalled();
-    License::query()->create([
+    License::query()->create(signedAttributes([
         'key' => 'valid-license',
         'status' => 'valid',
         'purchase_at' => now(),
         'support_until' => now()->addYear(),
         'last_checked_at' => now(),
-    ]);
+    ]));
 
     withNonTestingEnvironment(function (): void {
         $request = Request::create('/');
@@ -244,11 +253,11 @@ it('detects the genuine license server only when the module signer and matching 
 
 it('checks the module independently of the application on each request', function (): void {
     markAppInstalled();
-    License::query()->create(['key' => 'app', 'status' => 'valid', 'purchase_at' => now(), 'last_checked_at' => now()]);
-    $license = License::query()->create([
+    License::query()->create(signedAttributes(['key' => 'app', 'status' => 'valid', 'purchase_at' => now(), 'last_checked_at' => now()]));
+    $license = License::query()->create(signedAttributes([
         'key' => 'module', 'is_module' => true, 'module_name' => 'Reports',
         'status' => 'valid', 'purchase_at' => now(), 'last_checked_at' => now(),
-    ]);
+    ]));
 
     withNonTestingEnvironment(function () use ($license): void {
         $request = Request::create('/reports');
@@ -285,6 +294,14 @@ it('recognizes the trusted issuer without licensing unrelated modules or checkin
     try {
         $settings->setValue(null, ['server_url' => $url, 'public_key' => base64_encode(sodium_crypto_sign_publickey($pair))]);
         markAppInstalled();
+        createFakeModule('License', ['id' => TEST_MODULE_ID], true);
+
+        try {
+            expect(fn () => Module::disable('License'))->toThrow(RuntimeException::class, 'issuer recovery');
+        } finally {
+            deleteFakeModule('License');
+        }
+
         withNonTestingEnvironment(function (): void {
             $middleware = new LicenseMiddleware;
             $request = Request::create('/api/license/health');
@@ -314,10 +331,11 @@ it('rechecks queued module work when the worker processes each job', function ()
     $job->shouldReceive('payload')->andReturn([]);
     $job->shouldReceive('resolveQueuedJobClass')->andReturn('Modules\\Reports\\App\\Jobs\\ExportReports');
     $event = new JobProcessing('sync', $job);
-    $license = License::query()->create([
+    License::query()->create(signedAttributes(['key' => 'app', 'status' => 'valid', 'last_checked_at' => now()]));
+    $license = License::query()->create(signedAttributes([
         'key' => 'module', 'is_module' => true, 'module_name' => 'Reports', 'status' => 'valid',
         'purchase_at' => now(), 'last_checked_at' => now(),
-    ]);
+    ]));
 
     withNonTestingEnvironment(function () use ($event, $license): void {
         event($event);
@@ -347,5 +365,108 @@ it('limits Livewire updates to the activation form after application access expi
         $this->withSession(['_token' => 'test-csrf'])->withHeader('X-CSRF-TOKEN', 'test-csrf')->withHeader('X-Livewire', 'true')
             ->postJson($endpoint, ['components' => [$updates($activation)]])->assertOk();
         $this->postJson($endpoint, ['components' => [$updates($activation), $updates($other)]], ['Accept' => '*/*'])->assertForbidden();
+    });
+});
+
+it('requires both licenses for wrapped work even when a module alone is valid', function (string $wrapper, string $origin): void {
+    markAppInstalled();
+    $job = Mockery::mock(Job::class);
+    $job->shouldReceive('payload')->andReturn([$origin => 'Modules\\Reports\\App\\Export']);
+    $job->shouldReceive('resolveQueuedJobClass')->andReturn($wrapper);
+    $event = new JobProcessing('sync', $job);
+    $license = License::query()->create(signedAttributes([
+        'key' => 'module', 'is_module' => true, 'module_name' => 'Reports', 'status' => 'valid', 'last_checked_at' => now(),
+    ]));
+    withNonTestingEnvironment(function () use ($event, $license): void {
+        expect(fn () => event($event))->toThrow(RuntimeException::class, 'Reports');
+        License::query()->create(signedAttributes(['key' => 'app', 'status' => 'valid', 'last_checked_at' => now()]));
+        event($event);
+        $license->refresh()->invalidate();
+        expect(fn () => event($event))->toThrow(RuntimeException::class, 'Reports');
+    });
+})->with([
+    [CallQueuedListener::class, 'displayName'],
+    [SendQueuedNotifications::class, 'displayName'],
+    [SendQueuedMailable::class, 'displayName'],
+    [CallQueuedClosure::class, 'module_origin'],
+]);
+
+it('blocks licensed application jobs until application access is restored', function (): void {
+    markAppInstalled();
+    withNonTestingEnvironment(function (): void {
+        $guard = CoreServiceProvider::ensureModuleLicense(...);
+        expect(fn () => $guard('App\\Jobs\\Import\\ProcessImportRow'))->toThrow(RuntimeException::class);
+        License::query()->create(signedAttributes(['key' => 'app', 'status' => 'valid', 'last_checked_at' => now()]));
+        $guard('App\\Jobs\\Import\\ProcessImportRow');
+    });
+});
+
+it('allows only the configured prefixed Livewire update endpoint and script on an unlicensed app', function (): void {
+    markAppInstalled();
+    Livewire::setUpdateRoute(static fn ($handler) => Route::post('portal/livewire/update', $handler));
+    withNonTestingEnvironment(function (): void {
+        $guard = new LicenseMiddleware;
+        $next = static fn (): Response => new Response('ok');
+        $request = Request::create('/portal/livewire/update', 'POST');
+        expect($guard->handle($request, $next)->getStatusCode())->toBe(200)
+            ->and($request->attributes->get(LicenseMiddleware::ACTIVATION_ONLY))->toBeTrue()
+            ->and($guard->handle(Request::create('/livewire-fake/other'), $next)->isRedirect())->toBeTrue()
+            ->and($guard->handle(Request::create(EndpointResolver::scriptPath()), $next)->getStatusCode())->toBe(200);
+    });
+});
+
+it('identifies a queued closure by its originating module file', function (): void {
+    markAppInstalled();
+    $path = createFakeModule('ClosureModule', ['id' => TEST_MODULE_ID]);
+
+    try {
+        File::put($path . '/work.php', '<?php return static function (): void { throw new LogicException("executed"); };');
+        $work = require $path . '/work.php';
+        withNonTestingEnvironment(function () use ($work): void {
+            expect(fn () => Queue::connection('sync')->push($work))
+                ->toThrow(RuntimeException::class, 'ClosureModule');
+        });
+    } finally {
+        cleanModulesDirectory();
+    }
+});
+
+it('allows the exact recovery routes on the configured issuer host only', function (): void {
+    markAppInstalled();
+    Route::get('/api/license/health', static fn (): string => 'ok')->name('api.license.health');
+    Route::getRoutes()->refreshNameLookups();
+    $host = parse_url(LicenseConfig::serverUrl(), PHP_URL_HOST);
+    config(['app.domain' => $host, 'tenancy.central_domains' => [$host, 'other.test']]);
+    withNonTestingEnvironment(function () use ($host): void {
+        $guard = new LicenseMiddleware;
+        $next = static fn (): Response => new Response('ok');
+        $handle = static fn (string $url, string $method = 'GET'): int => $guard->handle(Request::create($url, $method), $next)->getStatusCode();
+        expect($handle("https://{$host}/api/license/health"))->toBe(200)
+            ->and($handle("https://{$host}/login"))->toBe(200)
+            ->and($handle("https://{$host}/api/license/health", 'DELETE'))->toBe(403)
+            ->and($handle('https://other.test/api/license/health'))->toBe(403);
+    });
+});
+
+it('refuses to enable modules without a valid app identifier on installed systems', function (): void {
+    markAppInstalled();
+    createFakeModule('NewModule', ['id' => TEST_MODULE_ID]);
+    config(['app.id' => null]);
+
+    try {
+        expect(fn () => Module::enable('NewModule'))->toThrow(RuntimeException::class)
+            ->and(Module::isEnabled('NewModule'))->toBeFalse();
+    } finally {
+        deleteFakeModule('NewModule');
+    }
+});
+
+it('preserves non-module queued closures', function (): void {
+    markAppInstalled();
+    withNonTestingEnvironment(function (): void {
+        Queue::connection('sync')->push(static function (): void {
+            config(['test.queue_ran' => true]);
+        });
+        expect(config('test.queue_ran'))->toBeTrue();
     });
 });

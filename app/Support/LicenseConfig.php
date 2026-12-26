@@ -20,7 +20,21 @@ final class LicenseConfig
 
     public static function isIssuerFor(?string $module): bool
     {
-        return ($module === null || $module === 'License') && self::isGenuineLicenseServer();
+        if ($module !== null && $module !== 'License') {
+            return false;
+        }
+
+        if (app()->runningInConsole()) {
+            return self::isGenuineLicenseServer();
+        }
+
+        $request = request();
+
+        if (! $request->attributes->has(self::class)) {
+            $request->attributes->set(self::class, self::isGenuineLicenseServer());
+        }
+
+        return $request->attributes->get(self::class) === true;
     }
 
     public static function serverUrl(): string
@@ -28,13 +42,6 @@ final class LicenseConfig
         $url = self::settings()['server_url'] ?? '';
 
         return is_string($url) ? mb_rtrim(mb_trim($url), '/') : '';
-    }
-
-    public static function offlineGraceDays(): int
-    {
-        $days = self::settings()['offline_grace_days'] ?? 1;
-
-        return is_int($days) && $days >= 0 ? $days : 1;
     }
 
     public static function publicKey(): ?string
@@ -57,6 +64,18 @@ final class LicenseConfig
         return self::normalizePreviousKeys(self::settings()['previous_keys'] ?? []);
     }
 
+    /** @return list<array{key_id: string, public_key: string}> */
+    public static function nextKeys(): array
+    {
+        return self::normalizePreviousKeys(self::settings()['next_keys'] ?? []);
+    }
+
+    public static function trustsSigner(string $id, string $key): bool
+    {
+        return (self::keyId() === $id && self::publicKey() === $key)
+            || in_array(['key_id' => $id, 'public_key' => $key], self::nextKeys(), true);
+    }
+
     private static function isGenuineLicenseServer(string $signerClass = self::LICENSE_SIGNER_CLASS, ?string $expectedPublicKey = null): bool
     {
         if (! class_exists($signerClass) && ! app()->bound($signerClass)) {
@@ -69,19 +88,25 @@ final class LicenseConfig
             return false;
         }
 
-        $publicKey = base64_decode($expectedPublicKey ?? self::publicKey() ?? '', true);
-
-        if ($publicKey === false || $publicKey === '' || mb_strlen($publicKey, '8bit') !== SODIUM_CRYPTO_SIGN_PUBLICKEYBYTES) {
-            return false;
-        }
-
         $challenge = random_bytes(32);
         $signature = $signer->signIssuerChallenge($challenge);
 
-        return is_string($signature)
-            && $signature !== ''
-            && mb_strlen($signature, '8bit') === SODIUM_CRYPTO_SIGN_BYTES
-            && sodium_crypto_sign_verify_detached($signature, 'core-issuer:' . $challenge, $publicKey);
+        if (! is_string($signature) || $signature === '' || mb_strlen($signature, '8bit') !== SODIUM_CRYPTO_SIGN_BYTES) {
+            return false;
+        }
+
+        $keys = $expectedPublicKey === null ? [self::publicKey(), ...array_column(self::nextKeys(), 'public_key')] : [$expectedPublicKey];
+
+        foreach ($keys as $key) {
+            $publicKey = base64_decode($key ?? '', true);
+
+            if (is_string($publicKey) && $publicKey !== '' && mb_strlen($publicKey, '8bit') === SODIUM_CRYPTO_SIGN_PUBLICKEYBYTES
+                && sodium_crypto_sign_verify_detached($signature, 'core-issuer:' . $challenge, $publicKey)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /** @return list<array{key_id: string, public_key: string}> */

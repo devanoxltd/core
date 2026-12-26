@@ -27,7 +27,13 @@ return new class extends Migration
             $table->string('status')->default('active');
             $table->timestamps();
 
-            $table->unique(['key', 'is_module', 'module_name'], 'licenses_key_scope_unique');
+            $table->uuid('license_uuid')->nullable();
+            $table->unsignedBigInteger('activation_id')->nullable();
+            $table->unsignedBigInteger('revision')->default(0);
+            $table->unsignedTinyInteger('refresh_failures')->default(0);
+            $table->timestamp('refresh_after')->nullable();
+            $condition = Schema::getConnection()->getDriverName() === 'pgsql' ? 'is_module' : 'is_module = 1';
+            $table->string('license_scope')->storedAs("CASE WHEN {$condition} THEN lower(coalesce(module_name, '')) ELSE '' END")->unique();
         });
     }
 

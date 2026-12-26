@@ -75,14 +75,14 @@ it('returns disabled modules only', function (): void {
 });
 
 it('checks license validity without trusting stale cache during grace enforcement', function (): void {
-    License::query()->create([
+    License::query()->create(signedAttributes([
         'key' => 'core-key',
         'status' => 'valid',
         'purchase_at' => now(),
         'support_until' => now()->addYear(),
         'last_checked_at' => now(),
         'is_module' => false,
-    ]);
+    ]));
 
     expect(isLicenseValid())->toBeTrue();
 });
@@ -94,7 +94,7 @@ it('ignores stale false cache when offline grace days are enforced', function ()
 });
 
 it('checks module license validity', function (): void {
-    License::query()->create([
+    License::query()->create(signedAttributes([
         'key' => 'module-key',
         'status' => 'valid',
         'purchase_at' => now(),
@@ -102,7 +102,7 @@ it('checks module license validity', function (): void {
         'last_checked_at' => now(),
         'is_module' => true,
         'module_name' => 'TestModule',
-    ]);
+    ]));
 
     expect(isLicenseValid('TestModule'))->toBeTrue()
         ->and(isLicenseValid('MissingModule'))->toBeFalse();

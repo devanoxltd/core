@@ -26,7 +26,7 @@ it('merges the package config and keeps licensing config read-only', function ()
         ->and(config('core.url.server'))->toBeNull()
         ->and(config('core.license'))->toBeNull()
         ->and(LicenseConfig::serverUrl())->toBe('https://catalyst-laravel.test')
-        ->and(LicenseConfig::offlineGraceDays())->toBe(1);
+        ->and(LicenseConfig::nextKeys())->toBeArray();
 });
 
 it('loads the package translations', function (): void {
@@ -78,6 +78,7 @@ it('publishes config file', function (): void {
 });
 
 it('throws exception when required module is missing', function (): void {
+    $this->beforeApplicationDestroyed(cleanModulesDirectory(...));
     createFakeModule('DependentModule', [
         'id' => 'dependent-module',
         'requiredModules' => ['missing-module'],

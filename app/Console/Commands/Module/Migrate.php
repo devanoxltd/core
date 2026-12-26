@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace Devanox\Core\Console\Commands\Module;
 
-use Devanox\Core\Contracts\Models\Tenant;
 use Devanox\Core\Support\Module;
 use Illuminate\Console\Attributes\Description;
 use Illuminate\Console\Attributes\Signature;
@@ -12,7 +11,6 @@ use Illuminate\Console\Command;
 use Illuminate\Support\Str;
 use Symfony\Component\Console\Attribute\AsCommand;
 
-use function Devanox\Core\Helpers\tenant;
 use function Laravel\Prompts\confirm;
 use function Laravel\Prompts\error;
 use function Laravel\Prompts\info;
@@ -83,10 +81,6 @@ final class Migrate extends Command
     private function runMigrateCommand(string $module): int
     {
         $path = Module::pathFor($module, 'migrations');
-
-        if (tenant() instanceof Tenant) {
-            $path .= DIRECTORY_SEPARATOR . 'tenant';
-        }
 
         $path = str($path)->replace(base_path(DIRECTORY_SEPARATOR), '')->__toString();
 

@@ -10,14 +10,18 @@ use Devanox\Core\Events\ModuleEnabled;
 use Exception;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Artisan;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Config;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
 use RuntimeException;
 use stdClass;
+use Throwable;
 
+use function Devanox\Core\Helpers\isAppInstalled;
 use function Devanox\Core\Helpers\isLicenseValid;
 use function Devanox\Core\Helpers\tenant;
 
@@ -152,11 +156,10 @@ final class Module
         $moduleIds = $modules->pluck('id')->filter()->toArray();
 
         foreach ($modules as $module) {
-            $missing = array_diff($module->config->requiredModules ?? [], $moduleIds);
+            $missing = array_diff(array_map(self::normalizeId(...), $module->config->requiredModules ?? []), array_map(self::normalizeId(...), $moduleIds));
 
             if ($missing !== []) {
                 $missingId = reset($missing);
-                self::disable($module->name);
 
                 $message = __('core::module.missing_required', [
                     'module' => $module->name,
@@ -186,6 +189,56 @@ final class Module
 
     public static function enable(string $module): void
     {
+        throw_if(tenant() instanceof Tenant, RuntimeException::class, __('core::module.central_only'));
+
+        Cache::lock('modules.change', 900)->block(5, static function () use ($module): void {
+            self::clearCache();
+
+            if (self::isEnabled($module)) {
+                return;
+            }
+
+            self::assertReady($module);
+            $appId = config('app.id');
+
+            if (isAppInstalled() && (! is_string($appId) || ! Str::isUuid($appId) || ! self::isValid($module))) {
+                throw new RuntimeException(__('core::module.commands.enable.invalid_license', ['module' => $module]));
+            }
+
+            if ((isAppInstalled() && ! isLicenseValid()) || ! isLicenseValid($module)) {
+                throw new RuntimeException(__('core::module.commands.enable.invalid_license', ['module' => $module]));
+            }
+
+            self::migrate($module);
+            $path = self::path($module, true, true);
+
+            if (File::put($path, '') === false) {
+                throw new RuntimeException(__('core::module.commands.migrate.failed', ['module' => $module]));
+            }
+
+            try {
+                self::clearCache();
+                DB::transaction(static fn () => event(new ModuleEnabled($module)));
+            } catch (Throwable $throwable) {
+                File::delete($path);
+                self::clearCache();
+
+                throw $throwable;
+            }
+        });
+    }
+
+    public static function migrate(string $module): void
+    {
+        $path = self::pathFor($module, 'migrations');
+
+        if (is_dir($path) && Artisan::call('migrate', ['--path' => $path, '--realpath' => true, '--force' => true]) !== 0) {
+            throw new RuntimeException(__('core::module.commands.migrate.failed', ['module' => $module]));
+        }
+    }
+
+    public static function assertReady(string $module, ?string $path = null): void
+    {
         $seen = [];
 
         foreach (self::get()->where('enabled', true)->where('name', '!=', $module) as $enabledModule) {
@@ -196,58 +249,35 @@ final class Module
             }
         }
 
-        self::assertIdAvailable($module, self::config($module)['id'] ?? null, $seen);
+        self::assertIdAvailable($module, self::config($module, $path)['id'] ?? null, $seen);
 
-        if (! self::isRequirementsFullFill($module)) {
+        if (! self::isRequirementsFullFill($module, $path)) {
             throw new Exception(__('core::module.requirements_not_fulfilled', ['module' => $module]));
         }
-
-        $path = self::path($module, true, true);
-
-        if (! file_exists($path)) {
-            if (! isLicenseValid($module)) {
-                throw new RuntimeException(__('core::module.commands.enable.invalid_license', ['module' => $module]));
-            }
-
-            touch($path);
-            Artisan::call('migrate', [
-                '--path' => str(self::pathFor($module, 'migrations'))->replace(base_path(DIRECTORY_SEPARATOR), '')->__toString(),
-                '--force' => true,
-            ]);
-        }
-
-        self::clearCache();
-
-        event(new ModuleEnabled($module));
     }
 
     public static function disable(string $module): void
     {
-        $path = self::path($module, true, true);
+        throw_if(tenant() instanceof Tenant, RuntimeException::class, __('core::module.central_only'));
 
-        if (is_file($path)) {
-            File::delete($path);
-        }
+        Cache::lock('modules.change', 900)->block(5, static function () use ($module): void {
+            self::clearCache();
+            $removed = [];
 
-        $moduleIds = self::get()->where('enabled', true)
-            ->where('name', '!=', $module);
-
-        $config = self::config($module);
-        $id = $config['id'] ?? null;
-
-        if ($id) {
-            $moduleIds->each(function (object $module) use ($id): void {
-                $requiredModules = $module->config->requiredModules ?? [];
-
-                if (in_array($id, $requiredModules)) {
-                    self::disable($module->name);
+            try {
+                DB::transaction(static function () use ($module, &$removed): void {
+                    self::disableDependents($module, $removed);
+                });
+            } catch (Throwable $throwable) {
+                foreach (array_keys($removed) as $name) {
+                    touch(self::path($name, true, true));
                 }
-            });
-        }
 
-        self::clearCache();
-
-        event(new ModuleDisabled($module));
+                throw $throwable;
+            } finally {
+                self::clearCache();
+            }
+        });
     }
 
     /**
@@ -343,28 +373,31 @@ final class Module
         ];
     }
 
-    public static function isRegisterForApp(string $module, ?string $path = null): ?object
+    /** @param array<string, mixed>|null $manifest */
+    public static function isRegisterForApp(string $module, ?string $path = null, ?array $manifest = null): ?object
     {
-        $config = self::config($module, $path);
+        $config = $manifest ?? self::config($module, $path);
         $moduleId = self::normalizeId($config['id'] ?? null);
 
-        if ($moduleId === null || $moduleId === self::normalizeId(config('app.id'))) {
+        $appId = self::normalizeId(config('app.id'));
+
+        if ($appId === null || ! Str::isUuid($appId) || $moduleId === null || ! Str::isUuid($moduleId) || $moduleId === $appId) {
             return null;
         }
 
         $registeredServerUrl = LicenseConfig::serverUrl() . '/api/module/is-registered-for-app';
 
         try {
-            $response = Http::acceptJson()->post($registeredServerUrl, [
-                'id' => $config['id'],
+            $response = Http::acceptJson()->withoutRedirecting()->timeout(10)->post($registeredServerUrl, [
+                'id' => $moduleId,
                 'version' => $config['version'] ?? '0.0',
-                'app_id' => config('app.id'),
+                'app_id' => $appId,
                 'app_version' => config('app.version'),
                 'domain' => request()->getHost(),
                 'ip' => request()->ip(),
             ]);
 
-            if ($response->failed()) {
+            if (! $response->successful()) {
                 return null;
             }
 
@@ -388,7 +421,37 @@ final class Module
         /** @var array<int, string> $moduleIds */
         $moduleIds = $modules->pluck('id')->filter()->toArray();
 
-        return array_diff($requiredModules, $moduleIds) === [];
+        return array_diff(array_map(self::normalizeId(...), $requiredModules), array_map(self::normalizeId(...), $moduleIds)) === [];
+    }
+
+    /** @param array<string, true> $removed */
+    private static function disableDependents(string $module, array &$removed): void
+    {
+        $path = self::path($module, true, true);
+
+        if (isset($removed[$module]) || ! is_file($path)) {
+            return;
+        }
+
+        if (LicenseConfig::isIssuerFor($module)) {
+            throw new RuntimeException(__('core::module.commands.disable.issuer'));
+        }
+
+        if (! File::delete($path)) {
+            throw new RuntimeException(__('core::module.commands.disable.failed', ['module' => $module, 'error' => $path]));
+        }
+
+        $removed[$module] = true;
+        self::clearCache();
+        $id = self::normalizeId(self::config($module)['id'] ?? null);
+
+        foreach (self::get()->where('enabled', true) as $dependent) {
+            if ($id !== null && in_array($id, array_map(self::normalizeId(...), $dependent->config->requiredModules ?? []), true)) {
+                self::disableDependents($dependent->name, $removed);
+            }
+        }
+
+        event(new ModuleDisabled($module));
     }
 
     /**

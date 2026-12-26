@@ -77,7 +77,7 @@ it('activates license via livewire component', function (): void {
         '*' => Http::response(json_encode([
             'status' => 'success',
             'data' => [
-                'id' => 'license-id',
+                ...signedResponse('valid-key')['data'],
                 'purchase_code' => 'PC123',
                 'type' => 'regular',
                 'purchase_at' => '2025-01-01 00:00:00',
@@ -92,10 +92,11 @@ it('activates license via livewire component', function (): void {
         ->call('activate')
         ->assertHasNoErrors();
 
-    expect(License::query()->where('key', 'license-id')->exists())->toBeTrue();
+    expect(License::query()->where('key', 'valid-key')->exists())->toBeTrue();
 });
 
 it('shows error on invalid license activation', function (): void {
+    config(['app.id' => TEST_APP_ID]);
     Http::fake([
         '*' => Http::response(json_encode([
             'status' => 'error',
@@ -111,13 +112,13 @@ it('shows error on invalid license activation', function (): void {
 });
 
 it('redirects from license component if already activated', function (): void {
-    License::query()->create([
+    License::query()->create(signedAttributes([
         'key' => 'valid-license',
         'status' => 'valid',
         'purchase_at' => now(),
         'support_until' => now()->addYear(),
         'last_checked_at' => now(),
-    ]);
+    ]));
 
     // We mock the cache since isLicenseValid checks cache, but since we created it, it might not be cached.
     // Actually the helper uses License::isValidLicense which checks db if not cached.
@@ -128,9 +129,9 @@ it('redirects from license component if already activated', function (): void {
 it('rechecks activation when an old license form submits after activation', function (): void {
     Http::fake();
     $component = Livewire::test('core::license')->set('licenseKey', 'stale');
-    License::query()->create([
+    License::query()->create(signedAttributes([
         'key' => 'current', 'status' => 'valid', 'purchase_at' => now(), 'last_checked_at' => now(),
-    ]);
+    ]));
     $component->call('activate')->assertRedirect(route('login'));
     Http::assertNothingSent();
 });

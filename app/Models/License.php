@@ -15,9 +15,15 @@ use Illuminate\Database\Eloquent\Factories\Factory;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\Cache;
 
 /**
  * @property int $id
+ * @property int $revision
+ * @property int $refresh_failures
+ * @property Carbon|null $refresh_after
+ * @property string|null $license_uuid
+ * @property int|null $activation_id
  * @property string $key
  * @property string|null $purchase_code
  * @property string $type
@@ -62,12 +68,21 @@ final class License extends Model
         return $license?->isValid() ?? false;
     }
 
+    public static function verificationHour(): int
+    {
+        $appId = config('app.id');
+        $url = config('app.url');
+        $installation = (is_string($appId) ? $appId : '') . '|' . (is_string($url) ? $url : '');
+
+        return (8 + (crc32(mb_strtolower($installation)) % 24)) % 24;
+    }
+
     /**
      * Check if the current license instance is valid.
      */
     public function isValid(): bool
     {
-        return $this->verifyValidity(LicenseConfig::publicKey(), LicenseConfig::offlineGraceDays());
+        return $this->verifiedClaims() !== null;
     }
 
     /**
@@ -87,6 +102,10 @@ final class License extends Model
     {
         return [
             'key' => 'string',
+            'refresh_after' => 'datetime',
+            'activation_id' => 'integer',
+            'revision' => 'integer',
+            'refresh_failures' => 'integer',
             'purchase_code' => 'string',
             'type' => 'string',
             'purchase_at' => 'datetime',
@@ -107,34 +126,71 @@ final class License extends Model
      */
     public function acceptsVerification(object $data): bool
     {
-        if (! $this->isValid() || ! in_array($data->status ?? null, ['valid', 'active'], true)) {
-            return false;
-        }
-
-        if (empty($this->signature)) {
-            return ! property_exists($data, 'offline_token') && ! property_exists($data, 'uuid') && empty($this->getRawOriginal('signature'));
-        }
-
-        return ! property_exists($data, 'uuid') || ($this->offlinePayload($this->signature)['sub'] ?? null) === $data->uuid;
+        return in_array($data->status ?? null, ['valid', 'active'], true)
+            && ($data->id ?? null) === $this->key
+            && is_string($data->uuid ?? null) && mb_strtolower($data->uuid) === $this->license_uuid
+            && ($data->activation_id ?? null) === $this->activation_id
+            && $this->isValid();
     }
 
     public function needsRefresh(): bool
     {
-        if ($this->last_checked_at === null || $this->last_checked_at->lte(now()->subDay())) {
+        if (in_array($this->status, ['invalid', 'revoked', 'suspended', 'released'], true)) {
+            return false;
+        }
+
+        if ($this->refresh_after !== null) {
+            return $this->refresh_after->lte(now());
+        }
+
+        $claims = $this->verifiedClaims();
+
+        if ($claims === null || $this->last_checked_at === null) {
             return true;
         }
 
-        $refreshBefore = now()->addHours(6);
+        $expires = $claims['exp'];
 
-        if ($this->signature !== null && $this->signature !== '' && LicenseConfig::publicKey() !== null) {
-            $expiry = $this->offlinePayload($this->signature)['exp'] ?? null;
-
-            return ! is_int($expiry) || $expiry <= $refreshBefore->timestamp;
+        if (is_int($expires) && $expires <= now()->getTimestamp() + 3600) {
+            return true;
         }
 
-        $days = LicenseConfig::offlineGraceDays();
+        $slot = now('UTC')->setTime(self::verificationHour(), 0);
 
-        return $days > 0 && $this->last_checked_at->copy()->addDays($days)->lte($refreshBefore);
+        if ($slot->isFuture()) {
+            $slot = $slot->subDay();
+        }
+
+        return $this->last_checked_at->lt($slot)
+            && $this->last_checked_at->lte(now()->subDay());
+    }
+
+    public function invalidate(): void
+    {
+        $this->commitResult(['status' => 'invalid', 'signature' => null, 'refresh_after' => null]);
+    }
+
+    /** @param array<string, mixed> $attributes */
+    public function commitResult(array $attributes): bool
+    {
+        $saved = self::query()->whereKey($this->id)
+            ->where('revision', $this->getRawOriginal('revision'))
+            ->where('key', $this->getRawOriginal('key'))
+            ->update([...$attributes, 'revision' => $this->revision + 1]) === 1;
+
+        if ($saved) {
+            Cache::forget('license.valid.' . ($this->module_name ?? 'core'));
+        }
+
+        return $saved;
+    }
+
+    /** @return list<string> */
+    public function verifiedFeatures(): array
+    {
+        $features = $this->verifiedClaims()['features'] ?? [];
+
+        return is_array($features) ? array_values(array_filter($features, is_string(...))) : [];
     }
 
     /**
@@ -159,23 +215,33 @@ final class License extends Model
         $query->where('is_module', false);
     }
 
-    private function verifyValidity(?string $publicKey, int $graceDays): bool
+    /** @return array<string, mixed>|null */
+    private function verifiedClaims(): ?array
     {
-        if (empty($this->key) || ! in_array($this->status, ['valid', 'active'], true) || $this->purchase_at === null) {
-            return false;
+        if (empty($this->key) || ! in_array($this->status, ['valid', 'active'], true)
+            || $this->purchase_at === null || $this->last_checked_at === null
+            || $this->last_checked_at->getTimestamp() + 604800 <= now()->timestamp
+            || ! is_string($this->signature) || $this->signature === '') {
+            return null;
         }
 
         $hardExpiry = $this->grace_until ?? $this->expires_at;
 
-        if ($hardExpiry !== null && $hardExpiry->lessThanOrEqualTo(now())) {
-            return false;
+        if ($hardExpiry !== null && $hardExpiry->lte(now())) {
+            return null;
         }
 
-        if (is_string($this->signature) && $this->signature !== '') {
-            return $publicKey !== null && $publicKey !== '' && $this->offlinePayload($this->signature) !== null;
+        $payload = $this->offlinePayload($this->signature);
+
+        if ($payload === null || $payload['sub'] !== $this->license_uuid
+            || $payload['activation_id'] !== $this->activation_id
+            || ! is_string($payload['key_hash']) || ! hash_equals(hash('sha256', $this->key), $payload['key_hash'])
+            || $payload['license_exp'] !== $this->expires_at?->timestamp
+            || $payload['grace_until'] !== $this->grace_until?->timestamp) {
+            return null;
         }
 
-        return $graceDays <= 0 || ($this->last_checked_at !== null && $this->last_checked_at->gt(now()->subDays($graceDays)));
+        return $payload;
     }
 
     /** @return array<string, mixed>|null */

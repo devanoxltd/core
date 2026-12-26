@@ -8,6 +8,7 @@ use Devanox\Core\Models\License;
 use Devanox\Core\Support\LicenseConfig;
 use Devanox\Core\Support\Module;
 use Illuminate\Http\Client\Request;
+use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Http;
@@ -132,10 +133,10 @@ it('enables a module', function (): void {
 
     createFakeModule('EnableMe', ['id' => 'enable-me'], false);
 
-    License::query()->create([
+    License::query()->create(signedAttributes([
         'key' => 'module-key', 'is_module' => true, 'module_name' => 'EnableMe',
         'status' => 'valid', 'purchase_at' => now(), 'last_checked_at' => now(),
-    ]);
+    ]));
     Module::enable('EnableMe');
 
     expect(Module::isEnabled('EnableMe'))->toBeTrue();
@@ -212,7 +213,8 @@ it('checks app registration with server ignoring config overrides', function ():
 
     Http::fake(fn () => Http::response(json_encode(['registered' => true]), 200, ['Content-Type' => 'application/json']));
 
-    createFakeModule('RegMod', ['id' => 'reg-id', 'version' => '1.0.0'], true);
+    config(['app.id' => TEST_APP_ID]);
+    createFakeModule('RegMod', ['id' => TEST_MODULE_ID, 'version' => '1.0.0'], true);
 
     $result = Module::isRegisterForApp('RegMod');
 
@@ -224,7 +226,8 @@ it('checks app registration with server ignoring config overrides', function ():
 it('returns null when registration server fails', function (): void {
     Http::fake(fn () => Http::response(null, 500));
 
-    createFakeModule('RegMod', ['id' => 'reg-id'], true);
+    config(['app.id' => TEST_APP_ID]);
+    createFakeModule('RegMod', ['id' => TEST_MODULE_ID], true);
 
     expect(Module::isRegisterForApp('RegMod'))->toBeNull();
 });
@@ -239,4 +242,56 @@ it('refuses to enable an unlicensed module without changing its marker', functio
     createFakeModule('Reports', ['id' => '9a442a19-03bf-49fa-bdd9-0978766e81e6']);
     expect(fn () => Module::enable('Reports'))->toThrow(RuntimeException::class, 'valid license')
         ->and(Module::isEnabled('Reports'))->toBeFalse();
+});
+
+it('restores every enabled marker if a dependent disable listener fails', function (): void {
+    createFakeModule('ParentModule', ['id' => TEST_SUBJECT], true);
+    createFakeModule('ChildModule', ['id' => TEST_APP_ID, 'requiredModules' => [mb_strtoupper(TEST_SUBJECT)]], true);
+    Module::assertRequirements();
+    Event::listen(ModuleDisabled::class, static function (ModuleDisabled $event): void {
+        throw_if($event->module === 'ParentModule', RuntimeException::class, 'listener failed');
+    });
+    expect(fn () => Module::disable('ParentModule'))->toThrow(RuntimeException::class, 'listener failed')
+        ->and(Module::isEnabled('ParentModule'))->toBeTrue()
+        ->and(Module::isEnabled('ChildModule'))->toBeTrue();
+});
+
+it('restores the disabled marker state on a failed enable listener', function (): void {
+    License::query()->create(signedAttributes([
+        'key' => 'enable', 'status' => 'valid', 'is_module' => true, 'module_name' => 'EnableReports', 'last_checked_at' => now(),
+    ]));
+    Event::listen(ModuleEnabled::class, static function (): void {
+        throw new RuntimeException('listener failed');
+    });
+    expect(fn () => Module::enable('EnableReports'))->toThrow(RuntimeException::class, 'listener failed')
+        ->and(Module::isEnabled('EnableReports'))->toBeFalse();
+});
+
+it('leaves a module disabled when migration fails', function (): void {
+    License::query()->create(signedAttributes([
+        'key' => 'migrate', 'status' => 'valid', 'is_module' => true, 'module_name' => 'MigrateReports', 'last_checked_at' => now(),
+    ]));
+    File::ensureDirectoryExists(Module::pathFor('MigrateReports', 'migrations'));
+    Artisan::command('migrate {--path=} {--realpath} {--force}', fn (): int => 1);
+    expect(fn () => Module::enable('MigrateReports'))->toThrow(RuntimeException::class, 'Migration failed')
+        ->and(Module::isEnabled('MigrateReports'))->toBeFalse();
+});
+
+it('does not publish a state change when the enable marker cannot be written or removed', function (): void {
+    Event::fake([ModuleEnabled::class, ModuleDisabled::class]);
+    License::query()->create(signedAttributes([
+        'key' => 'blocked', 'status' => 'valid', 'is_module' => true, 'module_name' => 'Blocked', 'last_checked_at' => now(),
+    ]));
+    $path = Module::path('Blocked', true, true);
+    File::partialMock()->shouldReceive('put')->with($path, '')->once()->andReturn(false);
+    expect(fn () => Module::enable('Blocked'))->toThrow(RuntimeException::class)
+        ->and(Module::isEnabled('Blocked'))->toBeFalse();
+    Module::disable('Blocked');
+    touch($path);
+    Module::enable('Blocked');
+    File::shouldReceive('delete')->with($path)->once()->andReturn(false);
+    expect(fn () => Module::disable('Blocked'))->toThrow(RuntimeException::class)
+        ->and(Module::isEnabled('Blocked'))->toBeTrue();
+    Event::assertNotDispatched(ModuleEnabled::class);
+    Event::assertNotDispatched(ModuleDisabled::class);
 });

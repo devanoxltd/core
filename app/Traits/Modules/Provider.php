@@ -4,10 +4,15 @@ declare(strict_types=1);
 
 namespace Devanox\Core\Traits\Modules;
 
+use Closure;
+use Devanox\Core\Providers\CoreServiceProvider;
 use Devanox\Core\Support\Module;
+use Illuminate\Console\Scheduling\Schedule;
+use Illuminate\Contracts\Container\Container;
 use Illuminate\Support\Facades\Blade;
 use Livewire\Livewire;
 use ReflectionClass;
+use RuntimeException;
 
 /**
  * This trait is used to register all the necessary components of a module.
@@ -122,6 +127,19 @@ trait Provider
     protected function registerCommands(): void
     {
         if (property_exists($this, 'commands') && is_array($this->commands)) {
+            foreach ($this->commands as $command) {
+                if (! is_string($command) || ! str_starts_with($command, 'Modules\\')) {
+                    continue;
+                }
+
+                $method = method_exists($command, 'handle') ? 'handle' : '__invoke';
+                $this->app->bindMethod($command . '@' . $method, static function (object $instance, Container $container) use ($method): mixed {
+                    CoreServiceProvider::ensureModuleLicense($instance::class);
+
+                    return $container->call(Closure::fromCallable([$instance, $method]));
+                });
+            }
+
             $this->commands($this->commands);
         }
     }
@@ -180,7 +198,21 @@ trait Provider
         });
 
         $this->booted(function (): void {
+            $schedule = $this->app->make(Schedule::class);
+            $before = count($schedule->events());
             $this->registerCommandSchedules();
+
+            foreach (array_slice($schedule->events(), $before) as $event) {
+                $event->when(static function (): bool {
+                    try {
+                        CoreServiceProvider::ensureModuleLicense(static::class);
+
+                        return true;
+                    } catch (RuntimeException) {
+                        return false;
+                    }
+                });
+            }
         });
     }
 }

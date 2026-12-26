@@ -5,17 +5,33 @@ declare(strict_types=1);
 namespace Devanox\Core\Http\Middleware;
 
 use Closure;
+use Devanox\Core\Support\LicenseConfig;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Route;
 use Livewire\Livewire;
+use Livewire\Mechanisms\HandleRequests\EndpointResolver;
 use Symfony\Component\HttpFoundation\Response;
 
 use function Devanox\Core\Helpers\isAppInstalled;
 use function Devanox\Core\Helpers\isLicenseValid;
+use function Devanox\Core\Helpers\tenancy;
+use function Devanox\Core\Helpers\tenant;
 
 final class License
 {
     public const string ACTIVATION_ONLY = 'core.license.activation_only';
+
+    public static function canRecoverIssuer(Request $request): bool
+    {
+        return Route::has('api.license.health') && self::isCentral($request)
+            && $request->getHost() === config('app.domain')
+            && $request->getHost() === parse_url(LicenseConfig::serverUrl(), PHP_URL_HOST);
+    }
+
+    public static function isCentral(Request $request): bool
+    {
+        return ! config('tenancy.enabled') || (! tenant() instanceof \Devanox\Core\Contracts\Models\Tenant && tenancy()->isAppDomain($request->getHost()));
+    }
 
     /**
      * Handle an incoming request.
@@ -24,33 +40,67 @@ final class License
      */
     public function handle(Request $request, Closure $next, ?string $module = null): Response
     {
-        if (app()->runningUnitTests() || ! isAppInstalled() || isLicenseValid($module)) {
+        if (app()->runningUnitTests() || ! isAppInstalled()) {
             return $next($request);
         }
 
-        if ($module !== null) {
-            return response()->json([
-                'message' => __('core::module.commands.enable.invalid_license', ['module' => $module]),
-            ], Response::HTTP_FORBIDDEN);
+        $central = self::isCentral($request);
+
+        abort_if(! $central && ($module === 'License' || $request->is('license/verify')
+            || (Route::has('api.license.health') && $request->is('license', 'license/*', 'api/license/*', 'settings/license-management'))), 404);
+
+        if ($request->isMethod('GET') && ($module === null || $module === 'License')
+            && $request->is('api/license/health', 'api/license/public-key', 'license/settings') && self::canRecoverIssuer($request)) {
+            return $next($request);
         }
 
-        if ($request->isMethod('POST') && '/' . $request->path() === Livewire::getUpdateUri()) {
+        if ($module === null && $this->isRecoveryLogin($request) && self::canRecoverIssuer($request)) {
+            return $next($request);
+        }
+
+        if (isLicenseValid() && ($module === null || isLicenseValid($module))) {
+            return $next($request);
+        }
+
+        $json = $request->expectsJson() || $request->is('api/*') || $request->hasHeader('X-Livewire');
+
+        if ($module !== null) {
+            $message = __('core::module.commands.enable.invalid_license', ['module' => $module]);
+
+            return $json ? response()->json(['message' => $message], Response::HTTP_FORBIDDEN)
+                : response(e($message), Response::HTTP_FORBIDDEN);
+        }
+
+        $updatePath = parse_url(Livewire::getUpdateUri(), PHP_URL_PATH);
+
+        if ($central && $request->isMethod('POST') && in_array($updatePath, [$request->getPathInfo(), $request->getBaseUrl() . $request->getPathInfo()], true)) {
             $request->attributes->set(self::ACTIVATION_ONLY, true);
 
             return $next($request);
         }
 
-        if ($request->expectsJson() || $request->is('api/*')) {
-            return response()->json([
-                'message' => __('core::install.not_activated'),
-            ], Response::HTTP_FORBIDDEN);
+        if ($json) {
+            return response()->json(['message' => __('core::install.not_activated')], Response::HTTP_FORBIDDEN);
         }
 
         if ($request->isMethod('GET') && $this->inAllowedRoutes($request)) {
             return $next($request);
         }
 
+        abort_unless($central, 403);
+
         return to_route('devanox.license.verify');
+    }
+
+    private function isRecoveryLogin(Request $request): bool
+    {
+        $routes = match ($request->method()) {
+            'GET' => ['login', 'two-factor.login', 'passkey.login-options'],
+            'POST' => ['login.store', 'two-factor.login.store', 'passkey.login', 'logout'],
+            default => [],
+        };
+
+        return array_any($routes, fn (string $name): bool => Route::has($name) && $request->getPathInfo() === route($name, absolute: false));
     }
 
     /**
@@ -59,7 +109,8 @@ final class License
     private function inAllowedRoutes(Request $request): bool
     {
         $allowedRoutes = [
-            'livewire-*/*',
+            mb_ltrim(EndpointResolver::scriptPath(), '/'),
+            mb_ltrim(EndpointResolver::scriptPath(true), '/'),
         ];
 
         // Automatically allow the target license route path to prevent redirect loops.

@@ -4,10 +4,16 @@ declare(strict_types=1);
 
 namespace Tests\Unit\Traits\Modules;
 
+use Devanox\Core\Models\License;
 use Devanox\Core\Support\Module;
+use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Contracts\Translation\Translator;
+use Illuminate\Support\Facades\File;
 use Modules\FakeModule\App\Providers\FakeModuleServiceProvider;
+use Modules\ScheduledModule\App\Providers\ScheduledCommand;
+use Modules\ScheduledModule\App\Providers\ScheduledModuleServiceProvider;
 use ReflectionMethod;
+use RuntimeException;
 
 beforeEach(function (): void {
     cleanModulesDirectory();
@@ -269,3 +275,59 @@ PHP;
 
     return $providerPath;
 }
+
+it('filters scheduled module tasks and nested command calls using current licenses', function (): void {
+    $path = createFakeProviderModule('ScheduledModule', ['id' => TEST_MODULE_ID]);
+    file_put_contents($path, <<<'PHP'
+<?php
+namespace Modules\ScheduledModule\App\Providers;
+final class ScheduledCommand extends \Illuminate\Console\Command
+{
+    protected $signature = 'demo:scheduled';
+    public function handle(\Illuminate\Contracts\Foundation\Application $app): int
+    {
+        return self::SUCCESS;
+    }
+}
+final class ScheduledModuleServiceProvider extends \Illuminate\Support\ServiceProvider
+{
+    use \Devanox\Core\Traits\Modules\Provider;
+    protected array $commands = [ScheduledCommand::class];
+    public function register(): void
+    {
+        $this->registerAll();
+    }
+    protected function registerCommandSchedules(): void
+    {
+        $this->app->make(\Illuminate\Console\Scheduling\Schedule::class)->call(static fn () => true)->name('example');
+    }
+}
+PHP);
+
+    require_once $path;
+    $provider = new ScheduledModuleServiceProvider($this->app);
+    $provider->register();
+    $provider->callBootedCallbacks();
+
+    $events = resolve(Schedule::class)->events();
+    $event = end($events);
+    $command = new ScheduledCommand;
+    $installed = storage_path('installed');
+    $environment = app()->environment();
+
+    try {
+        touch($installed);
+        app()->instance('env', 'local');
+        expect($event->filtersPass($this->app))->toBeFalse()
+            ->and(fn () => app()->call([$command, 'handle']))->toThrow(RuntimeException::class);
+        License::query()->create(signedAttributes(['key' => 'app', 'status' => 'valid', 'last_checked_at' => now()]));
+        License::query()->create(signedAttributes([
+            'key' => 'scheduled', 'module_name' => 'ScheduledModule', 'is_module' => true, 'status' => 'valid', 'last_checked_at' => now(),
+        ]));
+        expect($event->filtersPass($this->app))->toBeTrue()
+            ->and(app()->call([$command, 'handle']))->toBe(0);
+    } finally {
+        app()->instance('env', $environment);
+        File::delete($installed);
+    }
+});

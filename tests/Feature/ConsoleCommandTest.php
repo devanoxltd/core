@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use Devanox\Core\Console\Commands\MigrateCheck;
+use Devanox\Core\Helpers\App;
 use Devanox\Core\Models\License;
 use Devanox\Core\Models\Tenant;
 use Devanox\Core\Support\LicenseConfig;
@@ -14,6 +15,7 @@ use Illuminate\Database\Migrations\Migrator;
 use Illuminate\Filesystem\Filesystem;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Artisan;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\File;
@@ -90,7 +92,7 @@ it('reports no modules found', function (): void {
 
 it('enables a module with valid license', function (): void {
     createFakeModule('EnableMe', ['id' => 'enable-me'], false);
-    License::query()->create([
+    License::query()->create(signedAttributes([
         'key' => 'module-key',
         'status' => 'valid',
         'purchase_at' => now(),
@@ -98,7 +100,7 @@ it('enables a module with valid license', function (): void {
         'last_checked_at' => now(),
         'is_module' => true,
         'module_name' => 'EnableMe',
-    ]);
+    ]));
 
     assertCommandOutput('module:enable', ['module' => 'EnableMe'], 0, ['EnableMe enabled successfully']);
 });
@@ -174,10 +176,10 @@ it('fails to disable all modules on exception', function (): void {
 
 it('fails to enable a single module on exception', function (): void {
     createFakeModule('EnableFail', ['id' => 'enable-fail'], false);
-    License::query()->create([
+    License::query()->create(signedAttributes([
         'key' => 'key1', 'status' => 'valid', 'is_module' => true, 'module_name' => 'EnableFail',
         'purchase_at' => now(), 'support_until' => now()->addYear(), 'last_checked_at' => now(),
-    ]);
+    ]));
 
     Event::shouldReceive('dispatch')->andThrow(new Exception('Event failure'));
 
@@ -186,10 +188,10 @@ it('fails to enable a single module on exception', function (): void {
 
 it('fails to enable all modules on exception', function (): void {
     createFakeModule('EnableAllFail', ['id' => 'enable-all-fail'], false);
-    License::query()->create([
+    License::query()->create(signedAttributes([
         'key' => 'key2', 'status' => 'valid', 'is_module' => true, 'module_name' => 'EnableAllFail',
         'purchase_at' => now(), 'support_until' => now()->addYear(), 'last_checked_at' => now(),
-    ]);
+    ]));
 
     Event::shouldReceive('dispatch')->andThrow(new Exception('Event failure'));
 
@@ -264,7 +266,7 @@ it('cancels disabling all modules', function (): void {
 
 it('prompts to select module to enable', function (): void {
     createFakeModule('EnablePrompt', ['id' => 'enable-prompt'], false);
-    License::query()->create(['key' => 'enable-prompt', 'status' => 'valid', 'is_module' => true, 'module_name' => 'EnablePrompt', 'purchase_at' => now(), 'support_until' => now()->addYear(), 'last_checked_at' => now()]);
+    License::query()->create(signedAttributes(['key' => 'enable-prompt', 'status' => 'valid', 'is_module' => true, 'module_name' => 'EnablePrompt', 'purchase_at' => now(), 'support_until' => now()->addYear(), 'last_checked_at' => now()]));
 
     $this->artisan('module:enable')
         ->expectsChoice('Which module do you want to enable?', 'EnablePrompt', ['EnablePrompt'])
@@ -280,7 +282,7 @@ it('warns when no modules to enable via prompt', function (): void {
 
 it('enables all modules when forced', function (): void {
     createFakeModule('EnableAll1', ['id' => 'enable-all-1'], false);
-    License::query()->create(['key' => 'enable-all-1', 'status' => 'valid', 'is_module' => true, 'module_name' => 'EnableAll1', 'purchase_at' => now(), 'support_until' => now()->addYear(), 'last_checked_at' => now()]);
+    License::query()->create(signedAttributes(['key' => 'enable-all-1', 'status' => 'valid', 'is_module' => true, 'module_name' => 'EnableAll1', 'purchase_at' => now(), 'support_until' => now()->addYear(), 'last_checked_at' => now()]));
 
     assertCommandOutput('module:enable', ['--all' => true, '--force' => true], 0, ['All valid modules processed successfully.']);
 });
@@ -435,20 +437,20 @@ it('checks license status successfully', function (): void {
         '*' => Http::response(json_encode([
             'status' => 'success',
             'data' => [
-                'id' => 'license-id',
+                'id' => 'valid-key',
                 'purchase_code' => 'PC123',
                 'type' => 'regular',
                 'purchase_at' => '2025-01-01 00:00:00',
                 'support_until' => '2026-01-01 00:00:00',
                 'status' => 'valid',
-                'offline_token' => ['token' => signedTestCertificate()],
-                'uuid' => 'test-subject',
+                'offline_token' => ['token' => signedTestCertificate('valid-key')],
+                'uuid' => TEST_SUBJECT, 'activation_id' => 1,
             ],
         ]), 200, ['Content-Type' => 'application/json']),
     ]);
 
     License::query()->create([
-        'key' => 'valid-key',
+        'key' => 'valid-key', 'license_uuid' => TEST_SUBJECT, 'activation_id' => 1,
         'status' => 'active',
         'last_checked_at' => now()->subDays(2),
     ]);
@@ -457,11 +459,11 @@ it('checks license status successfully', function (): void {
 });
 
 it('skips recently checked licenses', function (): void {
-    License::query()->create([
+    License::query()->create(signedAttributes([
         'key' => 'recent-key',
         'status' => 'valid',
         'last_checked_at' => now(),
-    ]);
+    ]));
 
     Http::fake([
         '*' => Http::response('', 200),
@@ -615,14 +617,14 @@ it('deletes garbage licenses', function (): void {
 
 it('ignores runtime server url config override during license check', function (): void {
     config(['core.url.server' => 'https://attacker.example.test']);
-    License::query()->create(['key' => 'valid-key', 'status' => 'valid', 'is_module' => false, 'module_name' => null]);
+    License::query()->create(['key' => 'valid-key', 'license_uuid' => TEST_SUBJECT, 'activation_id' => 1, 'status' => 'valid', 'is_module' => false, 'module_name' => null]);
 
     Http::fake([
         LicenseConfig::serverUrl() . '/api/license/verify' => Http::response([
             'status' => 'success',
             'data' => [
                 'status' => 'valid',
-                'purchase_at' => now()->subMonth()->toIso8601String(),
+                'purchase_at' => now()->subMonth()->toIso8601String(), ...signedResponse('valid-key')['data'],
             ],
         ], 200),
     ]);
@@ -632,7 +634,7 @@ it('ignores runtime server url config override during license check', function (
 });
 
 it('preserves license on empty data', function (): void {
-    License::query()->create(['key' => 'empty-data-key', 'status' => 'valid', 'is_module' => false, 'module_name' => null]);
+    License::query()->create(['license_uuid' => TEST_SUBJECT, 'activation_id' => 1, 'key' => 'empty-data-key', 'status' => 'valid', 'is_module' => false, 'module_name' => null]);
 
     Http::fake([
         '*' => Http::response(['status' => 'success'], 200),
@@ -642,7 +644,7 @@ it('preserves license on empty data', function (): void {
 });
 
 it('handles exception during license check', function (): void {
-    License::query()->create(['key' => 'exception-key', 'status' => 'valid', 'is_module' => false, 'module_name' => null]);
+    License::query()->create(['license_uuid' => TEST_SUBJECT, 'activation_id' => 1, 'key' => 'exception-key', 'status' => 'valid', 'is_module' => false, 'module_name' => null]);
 
     Http::fake([
         '*' => function (): void {
@@ -654,7 +656,7 @@ it('handles exception during license check', function (): void {
 });
 
 it('skips check when server returns 5xx error', function (): void {
-    License::query()->create(['key' => 'server-error-key', 'status' => 'valid', 'is_module' => false, 'module_name' => null]);
+    License::query()->create(['license_uuid' => TEST_SUBJECT, 'activation_id' => 1, 'key' => 'server-error-key', 'status' => 'valid', 'is_module' => false, 'module_name' => null]);
 
     Http::fake([
         '*' => Http::response(['message' => 'Internal Server Error'], 500),
@@ -664,7 +666,7 @@ it('skips check when server returns 5xx error', function (): void {
 });
 
 it('preserves license when http 200 status is not success', function (): void {
-    License::query()->create(['key' => 'invalid-status-key', 'status' => 'valid', 'is_module' => false, 'module_name' => null]);
+    License::query()->create(['license_uuid' => TEST_SUBJECT, 'activation_id' => 1, 'key' => 'invalid-status-key', 'status' => 'valid', 'is_module' => false, 'module_name' => null]);
 
     Http::fake([
         '*' => Http::response(['status' => 'error', 'message' => 'Invalid license'], 200),
@@ -676,7 +678,7 @@ it('preserves license when http 200 status is not success', function (): void {
 it('fails module license check when module id is missing and invalidates on 403 error', function (): void {
     createFakeModule('NoIdLicense', [], true);
     License::query()->create([
-        'key' => 'mod-no-id',
+        'license_uuid' => TEST_SUBJECT, 'activation_id' => 1, 'key' => 'mod-no-id',
         'status' => 'valid',
         'is_module' => true,
         'module_name' => 'NoIdLicense',
@@ -687,7 +689,7 @@ it('fails module license check when module id is missing and invalidates on 403 
 
     License::query()->delete();
     $rejected = License::query()->create([
-        'key' => 'rejected-key',
+        'license_uuid' => TEST_SUBJECT, 'activation_id' => 1, 'key' => 'rejected-key',
         'status' => 'valid',
         'is_module' => false,
         'last_checked_at' => now()->subDays(2),
@@ -713,6 +715,22 @@ it('migrates module with tenant migrations', function (): void {
     $tenant->setRelation('domains', new Collection);
 
     tenancy()->setTenant($tenant);
+
+    Http::fake();
+    expect(fn () => Module::disable('TenantMigrateSpecific'))->toThrow(RuntimeException::class, 'central application')
+        ->and(fn () => Module::enable('TenantMigrateSpecific'))->toThrow(RuntimeException::class, 'central application')
+        ->and(fn (): array => App::verifyLicense('not-submitted'))->toThrow(Exception::class, 'central application')
+        ->and(App::deactivateLicenseKey('not-submitted'))->toBeFalse()
+        ->and(Module::isEnabled('TenantMigrateSpecific'))->toBeTrue();
+    $this->artisan('devanox:license-check')->assertFailed();
+    Http::assertNothingSent();
+
+    $path = Module::pathFor('TenantMigrateSpecific', 'migrations');
+    Artisan::command('migrate {--path=} {--force} {--database=} {--pretend}', function () use ($path): int {
+        expect(base_path($this->option('path')))->toBe($path);
+
+        return 0;
+    });
 
     $this->artisan('module:migrate', [
         'module' => 'TenantMigrateSpecific',
@@ -745,9 +763,9 @@ it('checks pending migrations for tenant', function (): void {
 });
 
 it('refreshes a one-day license before its offline window closes without forcing', function (): void {
-    Http::fake(['*' => Http::response(['status' => 'success', 'data' => ['status' => 'valid']])]);
+    Http::fake(['*' => Http::response(signedResponse('short-window'))]);
     $license = License::query()->create([
-        'key' => 'short-window', 'purchase_at' => now()->subWeek(), 'status' => 'valid',
+        'key' => 'short-window', 'license_uuid' => TEST_SUBJECT, 'activation_id' => 1, 'purchase_at' => now()->subWeek(), 'status' => 'valid',
         'last_checked_at' => now()->subHours(21),
     ]);
 
@@ -758,7 +776,7 @@ it('refreshes a one-day license before its offline window closes without forcing
 
 it('keeps the last certificate and check time on an unusable refresh', function (?array $token): void {
     $license = License::query()->create([
-        'key' => 'original', 'status' => 'valid', 'purchase_at' => now(), 'last_checked_at' => now()->subDays(2),
+        'license_uuid' => TEST_SUBJECT, 'activation_id' => 1, 'key' => 'original', 'status' => 'valid', 'purchase_at' => now(), 'last_checked_at' => now()->subDays(2),
         'signature' => 'prior-certificate',
     ]);
     $checked = $license->last_checked_at;
@@ -767,3 +785,100 @@ it('keeps the last certificate and check time on an unusable refresh', function 
     expect($license->refresh()->signature)->toBe('prior-certificate')
         ->and($license->last_checked_at)->toEqual($checked);
 })->with([null, [['token' => 'broken']]]);
+
+it('distributes stable UTC slots and sends only one normal refresh per day', function (): void {
+    $hours = [];
+
+    foreach (range(1, 48) as $host) {
+        config(['app.url' => "https://site-{$host}.test"]);
+        $hours[] = License::verificationHour();
+    }
+
+    expect(count(array_unique($hours)))->toBeGreaterThan(12);
+    signedTestCertificate('daily');
+    $hour = License::verificationHour();
+    expect($hour)->toBe((8 + crc32(mb_strtolower(TEST_APP_ID . '|https://example.com')) % 24) % 24);
+    $this->travelTo(today('UTC')->setHour($hour));
+    License::query()->create(signedAttributes([
+        'key' => 'daily', 'status' => 'valid', 'last_checked_at' => now(),
+        'signature' => signedTestCertificate('daily', null, ['exp' => now()->addDays(7)->timestamp]),
+    ]));
+    Http::fake(static fn () => Http::response(signedResponse('daily', null, ['exp' => now()->addDays(7)->timestamp])));
+
+    foreach (range(1, 47) as $tick) {
+        $this->travel(1)->hour();
+        $this->artisan('devanox:license-check')->assertSuccessful();
+        Http::assertSentCount(intdiv($tick, 24));
+    }
+
+    Http::assertSent(fn (Request $request): bool => $request['refresh'] === true && $request['activation_id'] === 1);
+});
+
+it('backs off under a scoped lock without renewing offline access until recovery', function (): void {
+    $this->freezeTime();
+    $license = License::query()->create(signedAttributes(['key' => 'retry', 'status' => 'valid', 'last_checked_at' => now()->subDay()]));
+    $checked = $license->last_checked_at;
+    $signature = $license->signature;
+    Http::fakeSequence()->push([], 503)->push([], 429)->push([], 502)->push([], 503)
+        ->push(signedResponse('retry', null, ['exp' => now()->addDays(7)->timestamp]));
+    Cache::lock('license.verify.core', 60)->get(function (): void {
+        $this->artisan('devanox:license-check', ['--force' => true])->assertSuccessful();
+        Http::assertNothingSent();
+    });
+
+    foreach ([3600, 7200, 14400, 21600] as $index => $delay) {
+        $this->artisan('devanox:license-check', ['--force' => $index === 0])->assertFailed();
+        expect($license->refresh()->last_checked_at)->toEqual($checked)
+            ->and($license->signature)->toBe($signature)
+            ->and($license->refresh_after->timestamp - now()->timestamp)->toBeBetween((int) ($delay * 0.75), $delay);
+        $this->artisan('devanox:license-check')->assertSuccessful();
+        Http::assertSentCount($index + 1);
+        $this->travelTo($license->refresh_after);
+    }
+
+    $this->artisan('devanox:license-check')->assertSuccessful();
+    expect($license->refresh()->refresh_after)->toBeNull()->and($license->refresh_failures)->toBe(0)
+        ->and($license->isValid())->toBeTrue()->and($license->last_checked_at->timestamp)->toBe(now()->timestamp);
+    Http::assertSentCount(5);
+});
+
+it('clears only the denied scope and never retries revoked or incomplete activations', function (): void {
+    $license = License::query()->create(signedAttributes(['key' => 'denied', 'status' => 'valid', 'last_checked_at' => now()]));
+    createFakeModule('Reports', ['id' => TEST_MODULE_ID]);
+    License::query()->create(['key' => 'incomplete', 'is_module' => true, 'module_name' => 'Reports']);
+    Cache::put('license.valid.core', true);
+    Cache::put('license.valid.Other', true);
+    Http::fake(['*' => Http::response(['status' => 'error', 'message' => 'Revoked'], 403)]);
+    $this->artisan('devanox:license-check', ['--force' => true])->assertFailed();
+    expect($license->refresh()->signature)->toBeNull()->and($license->isValid())->toBeFalse()
+        ->and(Cache::has('license.valid.core'))->toBeFalse()->and(Cache::has('license.valid.Other'))->toBeTrue();
+    $this->travel(8)->days();
+    $this->artisan('devanox:license-check', ['--force' => true])->assertSuccessful();
+    Http::assertSentCount(1);
+});
+
+it('discards a delayed response after the licensed scope is replaced', function (bool $denied): void {
+    $license = License::query()->create(signedAttributes(['key' => 'old', 'status' => 'valid', 'last_checked_at' => now()]));
+    Http::fake(static function () use ($license, $denied) {
+        $license->refresh()->commitResult(signedAttributes(['key' => 'new', 'status' => 'valid', 'last_checked_at' => now()]));
+
+        return $denied ? Http::response(['status' => 'error'], 403) : Http::response(signedResponse('old'));
+    });
+    $this->artisan('devanox:license-check', ['--force' => true])->assertFailed();
+    expect($license->refresh()->key)->toBe('new')->and($license->isValid())->toBeTrue()
+        ->and($license->refresh_after)->toBeNull()->and($license->revision)->toBe(1);
+})->with([true, false]);
+
+it('skips uninstalled modules and licenses concurrently replaced before acquiring the lock', function (): void {
+    License::query()->create(['key' => 'absent', 'is_module' => true, 'module_name' => 'RemovedModule']);
+    $record = License::query()->create(signedAttributes(['key' => 'pending', 'status' => 'valid', 'last_checked_at' => now()]));
+    License::retrieved(static function (License $license) use ($record): void {
+        if ($license->id === $record->id && $license->revision === 0) {
+            License::query()->whereKey($record->id)->update(['revision' => 1]);
+        }
+    });
+    Http::fake();
+    $this->artisan('devanox:license-check', ['--force' => true])->assertSuccessful();
+    Http::assertNothingSent();
+    expect($record->refresh()->revision)->toBe(1);
+});

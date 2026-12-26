@@ -26,7 +26,6 @@ use Devanox\Core\Http\Middleware\License;
 use Devanox\Core\Http\Middleware\PreventAccessFromCentralDomains;
 use Devanox\Core\Listeners\Tenant\Created as TenantCreatedListener;
 use Devanox\Core\Listeners\Tenant\DatabaseCreated as TenantDatabaseCreatedListener;
-use Devanox\Core\Support\LicenseConfig;
 use Devanox\Core\Support\Module;
 use Devanox\Core\Support\Tenancy;
 use Illuminate\Console\Application as ConsoleApplication;
@@ -37,11 +36,14 @@ use Illuminate\Contracts\Foundation\Application;
 use Illuminate\Contracts\Http\Kernel;
 use Illuminate\Foundation\Console\AboutCommand;
 use Illuminate\Foundation\Http\Kernel as HttpKernel;
+use Illuminate\Queue\CallQueuedClosure;
 use Illuminate\Queue\Events\JobProcessing;
+use Illuminate\Queue\Queue;
 use Illuminate\Support\Facades\Blade;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\ServiceProvider;
 use Livewire\Livewire;
+use ReflectionFunction;
 use RuntimeException;
 
 use function Devanox\Core\Helpers\isAppInstalled;
@@ -53,6 +55,31 @@ final class CoreServiceProvider extends ServiceProvider
     private ?ConsoleApplication $artisan = null;
 
     private string $packageNameLower = 'core';
+
+    public static function ensureModuleLicense(string $class): void
+    {
+        if (! isAppInstalled() || app()->runningUnitTests()) {
+            return;
+        }
+
+        if (str_starts_with($class, 'App\\Jobs\\') || str_starts_with($class, 'App\\Imports\\')) {
+            if (! isLicenseValid()) {
+                throw new RuntimeException(__('core::install.not_activated'));
+            }
+
+            return;
+        }
+
+        if (! str_starts_with($class, 'Modules\\')) {
+            return;
+        }
+
+        $module = explode('\\', $class, 3)[1];
+
+        if (($module === 'License' && tenant() instanceof Tenant) || ! isLicenseValid() || ! isLicenseValid($module)) {
+            throw new RuntimeException(__('core::module.commands.enable.invalid_license', ['module' => $module]));
+        }
+    }
 
     /**
      * Register any application services.
@@ -167,13 +194,11 @@ final class CoreServiceProvider extends ServiceProvider
         }
 
         $schedule = $this->app->make(Schedule::class);
-        $event = $schedule->command('devanox:license-check')
+        $schedule->command('devanox:license-check')
             ->hourly()
             ->withoutOverlapping()
             ->environments(['production', 'staging', 'local'])
             ->runInBackground();
-
-        $event->pingBefore(LicenseConfig::serverUrl() . '/api/license/health');
     }
 
     private function loads(): void
@@ -279,8 +304,14 @@ final class CoreServiceProvider extends ServiceProvider
     {
         Livewire::addPersistentMiddleware([License::class]);
         Livewire::listen('snapshot-verified', static function (array $snapshot): void {
+            if (data_get($snapshot, 'memo.name') === 'core::license') {
+                abort_unless(License::isCentral(request()), 404);
+            }
+
             if (request()->attributes->get(License::ACTIVATION_ONLY)) {
-                abort_unless(data_get($snapshot, 'memo.name') === 'core::license', 403);
+                $settings = data_get($snapshot, 'memo.name') === 'license::settings'
+                    && data_get($snapshot, 'memo.path') === 'license/settings' && License::canRecoverIssuer(request());
+                abort_unless($settings || data_get($snapshot, 'memo.name') === 'core::license', 403);
             }
         });
 
@@ -304,19 +335,6 @@ final class CoreServiceProvider extends ServiceProvider
         }
     }
 
-    private function ensureModuleLicense(string $class): void
-    {
-        if (! str_starts_with($class, 'Modules\\') || ! isAppInstalled() || $this->app->runningUnitTests()) {
-            return;
-        }
-
-        $module = explode('\\', $class, 3)[1];
-
-        if (! isLicenseValid($module)) {
-            throw new RuntimeException(__('core::module.commands.enable.invalid_license', ['module' => $module]));
-        }
-    }
-
     private function registerEventListeners(): void
     {
         Event::listen(ArtisanStarting::class, function (ArtisanStarting $event): void {
@@ -325,12 +343,34 @@ final class CoreServiceProvider extends ServiceProvider
 
         Event::listen(CommandStarting::class, function (CommandStarting $event): void {
             if ($this->artisan?->has($event->command)) {
-                $this->ensureModuleLicense($this->artisan->get($event->command)::class);
+                self::ensureModuleLicense($this->artisan->get($event->command)::class);
             }
         });
 
-        Event::listen(JobProcessing::class, function (JobProcessing $event): void {
-            $this->ensureModuleLicense($event->job->resolveQueuedJobClass());
+        Queue::createPayloadUsing(static function (mixed $connection, mixed $queue, array $payload): array {
+            $job = is_array($payload['data'] ?? null) ? $payload['data']['command'] ?? null : null;
+
+            if ($job instanceof CallQueuedClosure) {
+                $reflection = new ReflectionFunction($job->closure->getClosure());
+                $source = $reflection->getFileName();
+                $root = base_path(config()->string('core.module_path', 'modules')) . DIRECTORY_SEPARATOR;
+
+                if (is_string($source) && str_starts_with($source, $root)) {
+                    return ['module_origin' => 'Modules\\' . explode(DIRECTORY_SEPARATOR, mb_substr($source, mb_strlen($root)))[0]];
+                }
+
+                return ['module_origin' => $reflection->getNamespaceName()];
+            }
+
+            return [];
+        });
+
+        Event::listen(JobProcessing::class, static function (JobProcessing $event): void {
+            $payload = $event->job->payload();
+
+            foreach (array_unique(array_filter([$event->job->resolveQueuedJobClass(), $payload['displayName'] ?? '', $payload['module_origin'] ?? ''], is_string(...))) as $class) {
+                self::ensureModuleLicense($class);
+            }
         });
 
         if (! $this->isTenancyEnabled()) {

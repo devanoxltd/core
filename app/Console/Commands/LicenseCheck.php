@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Devanox\Core\Console\Commands;
 
+use Devanox\Core\Contracts\Models\Tenant;
+use Devanox\Core\Helpers\App;
 use Devanox\Core\Models\License;
 use Devanox\Core\Support\LicenseConfig;
 use Devanox\Core\Support\Module;
@@ -13,9 +15,11 @@ use Illuminate\Console\Command;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Str;
 use Symfony\Component\Console\Attribute\AsCommand;
 use Throwable;
 
+use function Devanox\Core\Helpers\tenant;
 use function Laravel\Prompts\error;
 use function Laravel\Prompts\info;
 use function Laravel\Prompts\warning;
@@ -30,6 +34,12 @@ final class LicenseCheck extends Command
      */
     public function handle(): int
     {
+        if (tenant() instanceof Tenant) {
+            error(__('core::module.central_only'));
+
+            return self::FAILURE;
+        }
+
         info(__('core::app.commands.license_check.checking'));
 
         // Clean up empty/garbage licenses in a single query
@@ -46,18 +56,55 @@ final class LicenseCheck extends Command
             $query->where('is_module', true)->where('module_name', '!=', 'License');
         }
 
-        $licenses = $query->cursor();
+        $licenses = $query->whereIn('status', ['active', 'valid'])->lazyById();
         $checkedCount = 0;
         $hasErrors = false;
 
         foreach ($licenses as $license) {
+            if ($license->is_module && ! Module::exist((string) $license->module_name)) {
+                continue;
+            }
+
             if (! $this->option('force') && ! $license->needsRefresh()) {
                 warning(__('core::app.commands.license_check.skipped_recent', ['id' => $license->id]));
 
                 continue;
             }
 
-            $success = $this->checkLicenseStatus($license);
+            $lock = Cache::lock('license.verify.' . ($license->module_name ?? 'core'), 60);
+
+            if (! $lock->get()) {
+                continue;
+            }
+
+            try {
+                $current = $license->fresh();
+
+                if ($current === null || ! in_array($current->status, ['active', 'valid'], true) || $current->revision !== $license->revision
+                    || (! $this->option('force') && ! $current->needsRefresh())) {
+                    continue;
+                }
+
+                if (! Str::isUuid($current->license_uuid ?? '') || ($current->activation_id ?? 0) < 1) {
+                    $current->invalidate();
+                    $hasErrors = true;
+                    warning(__('core::app.commands.license_check.invalidated', ['id' => $current->id]));
+
+                    continue;
+                }
+
+                $success = $this->checkLicenseStatus($current);
+
+                if (! $success) {
+                    $delay = min(21600, 3600 * (2 ** min(3, $current->refresh_failures)));
+                    $current->commitResult([
+                        'refresh_after' => now()->addSeconds(random_int((int) ($delay * 0.75), $delay)),
+                        'refresh_failures' => min(4, $current->refresh_failures + 1),
+                    ]);
+                }
+            } finally {
+                $lock->release();
+            }
 
             if (! $success) {
                 $hasErrors = true;
@@ -91,7 +138,7 @@ final class LicenseCheck extends Command
             if ($license->is_module) {
                 $moduleId = Module::config((string) $license->module_name)['id'] ?? null;
 
-                if (! is_string($moduleId) && ! is_int($moduleId)) {
+                if (! is_string($moduleId) || ! Str::isUuid($moduleId)) {
                     error(__('core::app.commands.license_check.module_id_missing', ['module' => $license->module_name]));
 
                     return false;
@@ -101,9 +148,10 @@ final class LicenseCheck extends Command
             $response = Http::acceptJson()
                 ->withoutRedirecting()
                 ->timeout(10)
-                ->retry(3, 100, throw: false)
                 ->post($verifyUrl, [
                     'license' => $license->key,
+                    'refresh' => true,
+                    'activation_id' => $license->activation_id,
                     'application_id' => config('app.id'),
                     'module_id' => $moduleId,
                     'domain' => $domain,
@@ -118,9 +166,8 @@ final class LicenseCheck extends Command
                 return false;
             }
 
-            if (in_array($response->status(), [403, 404], true) && $response->json('status') === 'error') {
-                $license->update(['status' => 'invalid']);
-                Cache::forget($license->is_module ? 'license.valid.' . $license->module_name : 'license.valid.core');
+            if (App::isDenial($response)) {
+                $license->invalidate();
                 warning(__('core::app.commands.license_check.invalidated', ['id' => $license->id]));
 
                 return false;
@@ -142,33 +189,11 @@ final class LicenseCheck extends Command
                 return false;
             }
 
-            $offlineToken = property_exists($data, 'offline_token')
-                && is_object($data->offline_token)
-                && is_string($data->offline_token->token ?? null)
-                && $data->offline_token->token !== ''
-                ? $data->offline_token->token
-                : null;
-
-            $license->fill([
-                'status' => $data->status ?? 'valid',
-                'purchase_code' => $data->purchase_code ?? $license->purchase_code,
-                'type' => $data->type ?? $license->type,
-                'purchase_at' => $data->purchase_at ?? $license->purchase_at,
-                'support_until' => property_exists($data, 'support_until') ? $data->support_until : $license->support_until,
-                'expires_at' => property_exists($data, 'expires_at') ? $data->expires_at : $license->expires_at,
-                'grace_until' => property_exists($data, 'grace_until') ? $data->grace_until : $license->grace_until,
-                'signature' => $offlineToken,
-                'last_checked_at' => now(),
-            ]);
-
-            if (! $license->acceptsVerification($data)) {
+            if (! App::storeVerification($license, $data, true)) {
                 warning(__('core::app.commands.license_check.invalid_response_data'));
 
                 return false;
             }
-
-            $license->save();
-            Cache::forget($license->is_module ? 'license.valid.' . $license->module_name : 'license.valid.core');
 
             info(__('core::app.commands.license_check.checked', ['id' => $license->id]));
 

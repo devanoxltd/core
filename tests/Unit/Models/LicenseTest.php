@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use Devanox\Core\Models\License;
 use Devanox\Core\Support\LicenseConfig;
+use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Carbon;
 
 beforeEach(function (): void {
@@ -11,14 +12,14 @@ beforeEach(function (): void {
 });
 
 it('validates a core license', function (): void {
-    $license = new License([
+    $license = new License(signedAttributes([
         'key' => 'valid-core-key',
         'status' => 'valid',
         'purchase_at' => now(),
         'support_until' => now()->addYear(),
         'last_checked_at' => now(),
         'is_module' => false,
-    ]);
+    ]));
 
     expect($license->isValid())->toBeTrue()
         ->and($license->hasActiveSupport())->toBeTrue();
@@ -58,35 +59,35 @@ it('invalidates a license without purchase date', function (): void {
 });
 
 it('allows a license without support date', function (): void {
-    $license = new License([
+    $license = new License(signedAttributes([
         'key' => 'no-support-key',
         'status' => 'valid',
         'purchase_at' => now(),
         'support_until' => null,
         'last_checked_at' => now(),
-    ]);
+    ]));
 
     expect($license->isValid())->toBeTrue()
         ->and($license->hasActiveSupport())->toBeFalse();
 });
 
 it('invalidates an expired license and honors grace_until', function (): void {
-    $expired = new License([
+    $expired = new License(signedAttributes([
         'key' => 'expired-license-key',
         'status' => 'valid',
         'purchase_at' => now()->subYear(),
         'expires_at' => now()->subDay(),
         'last_checked_at' => now(),
-    ]);
+    ]));
 
-    $inGrace = new License([
+    $inGrace = new License(signedAttributes([
         'key' => 'grace-license-key',
         'status' => 'valid',
         'purchase_at' => now()->subYear(),
         'expires_at' => now()->subDay(),
         'grace_until' => now()->addDays(3),
         'last_checked_at' => now(),
-    ]);
+    ]));
 
     expect($expired->isValid())->toBeFalse()
         ->and($inGrace->isValid())->toBeTrue();
@@ -136,7 +137,7 @@ it('ignores runtime config overrides for offline grace days and public key', fun
     ]);
 
     expect($stale->isValid())->toBeFalse()
-        ->and($fresh->isValid())->toBeTrue()
+        ->and($fresh->isValid())->toBeFalse()
         ->and($forged->isValid())->toBe(LicenseConfig::publicKey() === null);
 });
 
@@ -158,19 +159,18 @@ it('normalizes previous keys in LicenseConfig and checks offline signature helpe
         'purchase_at' => now(),
         'signature' => 'invalid.token.sig',
     ]);
-    $verify = new ReflectionMethod($license, 'verifyValidity');
 
-    expect($verify->invoke($license, 'configured-public-key', 1))->toBeFalse();
+    expect($license->isValid())->toBeFalse();
 });
 
 it('detects expired support', function (): void {
-    $license = new License([
+    $license = new License(signedAttributes([
         'key' => 'expired-key',
         'status' => 'valid',
         'purchase_at' => now()->subYears(2),
         'support_until' => now()->subDay(),
         'last_checked_at' => now(),
-    ]);
+    ]));
 
     expect($license->isValid())->toBeTrue()
         ->and($license->hasActiveSupport())->toBeFalse();
@@ -209,20 +209,20 @@ it('scopes query to module licenses', function (): void {
 });
 
 it('checks static valid license helper for core', function (): void {
-    License::query()->create([
+    License::query()->create(signedAttributes([
         'key' => 'core-key',
         'status' => 'valid',
         'purchase_at' => now(),
         'support_until' => now()->addYear(),
         'last_checked_at' => now(),
         'is_module' => false,
-    ]);
+    ]));
 
     expect(License::isValidLicense())->toBeTrue();
 });
 
 it('checks static valid license helper for module', function (): void {
-    License::query()->create([
+    License::query()->create(signedAttributes([
         'key' => 'module-key',
         'status' => 'valid',
         'purchase_at' => now(),
@@ -230,7 +230,7 @@ it('checks static valid license helper for module', function (): void {
         'last_checked_at' => now(),
         'is_module' => true,
         'module_name' => 'TestModule',
-    ]);
+    ]));
 
     expect(License::isValidLicense('TestModule'))->toBeTrue()
         ->and(License::isValidLicense('MissingModule'))->toBeFalse();
@@ -258,33 +258,79 @@ it('requests a fresh certificate when the stored signature cannot be verified', 
 });
 
 it('binds signed access to the exact application or installed module and canonical domain', function (): void {
-    $settings = new ReflectionProperty(LicenseConfig::class, 'settings');
-    $original = $settings->getValue();
-    $pair = sodium_crypto_sign_keypair();
-    config(['app.id' => 'demo', 'app.url' => 'https://[0:0:0:0:0:0:0:1]']);
-    createFakeModule('Reports', ['id' => 'reports']);
-    $encode = static fn (string $value): string => mb_rtrim(strtr(base64_encode($value), '+/', '-_'), '=');
-    $input = $encode('{"alg":"EdDSA","typ":"CLV","kid":"test"}') . '.' . $encode(json_encode([
-        'product' => 'demo', 'module' => 'reports', 'domain' => '::1', 'status' => 'active', 'exp' => now()->addDay()->timestamp,
-    ], JSON_THROW_ON_ERROR));
-    $license = new License([
-        'key' => 'module', 'status' => 'valid', 'purchase_at' => now(), 'is_module' => true, 'module_name' => 'Reports',
-        'signature' => $input . '.' . $encode(sodium_crypto_sign_detached($input, sodium_crypto_sign_secretkey($pair))),
-    ]);
+    createFakeModule('Reports', ['id' => TEST_MODULE_ID]);
+    $license = new License(signedAttributes(['key' => 'module', 'status' => 'valid', 'last_checked_at' => now(), 'is_module' => true, 'module_name' => 'Reports']));
+    $license->signature = signedTestCertificate('module', TEST_MODULE_ID, ['domain' => '::1']);
+    config(['app.url' => 'https://[0:0:0:0:0:0:0:1]']);
+    expect($license->isValid())->toBeTrue();
+    config(['app.url' => 'https://[::1]']);
+    $license->module_name = 'Missing';
+    expect($license->isValid())->toBeFalse();
+    $license->is_module = false;
+    expect($license->isValid())->toBeFalse();
+    $license->is_module = true;
+    $license->module_name = 'Reports';
+    config(['app.id' => null]);
+    expect($license->isValid())->toBeFalse();
+});
 
-    try {
-        $settings->setValue(null, ['public_key' => base64_encode(sodium_crypto_sign_publickey($pair)), 'key_id' => 'test']);
-        expect($license->isValid())->toBeTrue();
-        config(['app.url' => 'https://[::1]']);
-        $license->module_name = 'Missing';
-        expect($license->isValid())->toBeFalse();
-        $license->is_module = false;
-        expect($license->isValid())->toBeFalse();
-        $license->is_module = true;
-        $license->module_name = 'Reports';
-        config(['app.id' => null]);
-        expect($license->isValid())->toBeFalse();
-    } finally {
-        $settings->setValue(null, $original);
+it('rejects unsigned records even immediately after an online check', function (): void {
+    $license = new License(['key' => 'untrusted', 'status' => 'valid', 'purchase_at' => now(), 'last_checked_at' => now()]);
+    expect($license->isValid())->toBeFalse()
+        ->and($license->acceptsVerification((object) ['status' => 'valid']))->toBeFalse();
+});
+
+it('exposes only signed features up to the exact seven day cutoff', function (): void {
+    $this->freezeTime();
+    $record = new License(signedAttributes([
+        'key' => 'signed', 'last_checked_at' => now(), 'status' => 'valid',
+        'signature' => signedTestCertificate('signed', null, [
+            'product' => mb_strtoupper(TEST_APP_ID), 'sub' => mb_strtoupper(TEST_SUBJECT),
+            'features' => ['sso', 'updates'], 'exp' => now()->addDays(7)->timestamp,
+        ]),
+    ]));
+    $this->travel(604799)->seconds();
+    expect($record->verifiedFeatures())->toBe(['sso', 'updates']);
+    $this->travel(1)->second();
+    expect($record->isValid())->toBeFalse()->and($record->verifiedFeatures())->toBe([]);
+});
+
+it('rejects signed claims outside the scope or offline window', function (string $claim, mixed $value): void {
+    $record = new License(signedAttributes([
+        'key' => 'cert', 'last_checked_at' => now(), 'status' => 'valid',
+        'signature' => signedTestCertificate('cert', null, [
+            'features' => ['updates'], $claim => $value === 'late' ? now()->addDays(7)->addSecond()->timestamp : $value,
+        ]),
+    ]));
+    expect($record->isValid())->toBeFalse()->and($record->verifiedFeatures())->toBe([]);
+})->with([
+    ['product', 'bad-id'], ['grace_until', false], ['exp', 'late'], ['activation_id', null], ['activation_id', 2], ['activation_id', '1'],
+    ['status', 'suspended'], ['sub', TEST_APP_ID], ['module', TEST_APP_ID], ['product', TEST_SUBJECT],
+    ['domain', 'different.test'], ['iat', 'invalid'], ['key_hash', hash('sha256', 'other')],
+]);
+
+it('allows exactly one local license per normalized scope', function (): void {
+    foreach ([null, 'Reports'] as $name) {
+        $attributes = ['is_module' => $name !== null, 'module_name' => $name, 'key' => 'one'];
+        License::query()->create($attributes);
+        expect(fn () => License::query()->create([...$attributes, 'key' => 'two', 'module_name' => mb_strtolower($name ?? '')]))
+            ->toThrow(UniqueConstraintViolationException::class);
     }
+});
+
+it('recreates the verifier schema after rolling back the fresh installation', function (): void {
+    $connection = (new License)->getConnection();
+    expect($connection->getDriverName())->toBe('sqlite')->and($connection->getDatabaseName())->toBe(':memory:');
+    $migration = require dirname(__DIR__, 3) . '/database/migrations/2026_01_01_000000_create_licenses_table.php';
+    $migration->down();
+
+    expect($connection->getSchemaBuilder()->hasTable('licenses'))->toBeFalse();
+    $migration->up();
+    expect($connection->getSchemaBuilder()->hasColumns('licenses', ['license_scope', 'revision', 'activation_id', 'refresh_after']))->toBeTrue();
+});
+
+it('refreshes a valid short certificate before the last hourly check', function (): void {
+    $record = new License(signedAttributes(['key' => 'short', 'last_checked_at' => now(), 'status' => 'valid']));
+    $this->travel(23)->hours();
+    expect($record->isValid())->toBeTrue()->and($record->needsRefresh())->toBeTrue();
 });

@@ -97,10 +97,10 @@ it('enables a module and fires event', function (): void {
     Event::fake();
     createFakeModule('ToEnableModule', [], false);
 
-    License::query()->create([
+    License::query()->create(signedAttributes([
         'key' => 'module-key', 'is_module' => true, 'module_name' => 'ToEnableModule',
         'status' => 'valid', 'purchase_at' => now(), 'last_checked_at' => now(),
-    ]);
+    ]));
     Module::enable('ToEnableModule');
 
     expect(Module::isEnabled('ToEnableModule'))->toBeTrue();
@@ -194,8 +194,9 @@ it('gets module info and collection', function (): void {
 });
 
 it('checks registration for app', function (): void {
-    createFakeModule('RegModule', ['id' => 'reg-module', 'version' => '1.0']);
-    config(['app.id' => 'test-app', 'app.version' => '1.0.0']);
+    config(['app.id' => TEST_APP_ID]);
+    createFakeModule('RegModule', ['id' => TEST_MODULE_ID, 'version' => '1.0']);
+    config(['app.id' => TEST_APP_ID, 'app.version' => '1.0.0']);
 
     Http::fake([
         '*/api/module/is-registered-for-app' => Http::response(['status' => 'success'], 200),
@@ -212,7 +213,8 @@ it('returns null when checking registration for app without id', function (): vo
 });
 
 it('returns null when http request fails', function (): void {
-    createFakeModule('RegModule', ['id' => 'reg-module']);
+    config(['app.id' => TEST_APP_ID]);
+    createFakeModule('RegModule', ['id' => TEST_MODULE_ID]);
 
     Http::fake([
         '*/api/module/is-registered-for-app' => Http::response([], 500),
@@ -222,7 +224,8 @@ it('returns null when http request fails', function (): void {
 });
 
 it('returns null on http exception', function (): void {
-    createFakeModule('RegModule', ['id' => 'reg-module']);
+    config(['app.id' => TEST_APP_ID]);
+    createFakeModule('RegModule', ['id' => TEST_MODULE_ID]);
 
     Http::fake([
         '*/api/module/is-registered-for-app' => function (): void {

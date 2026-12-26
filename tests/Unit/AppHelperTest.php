@@ -9,6 +9,10 @@ use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Config;
 use Illuminate\Support\Facades\Http;
 
+beforeEach(function (): void {
+    config(['app.id' => TEST_APP_ID]);
+});
+
 it('ignores runtime config overrides for the license server url', function (): void {
     Config::set('core.url.server', 'https://attacker.example.test');
 
@@ -16,7 +20,7 @@ it('ignores runtime config overrides for the license server url', function (): v
         LicenseConfig::serverUrl() . '/api/license/verify' => Http::response(json_encode([
             'status' => 'success',
             'data' => [
-                'id' => 'lic-immutable',
+                ...signedResponse('lic-immutable')['data'],
                 'status' => 'valid',
                 'purchase_at' => '2026-01-01',
             ],
@@ -68,7 +72,7 @@ it('verifies core license successfully', function (): void {
         '*' => Http::response(json_encode([
             'status' => 'success',
             'data' => [
-                'id' => 'lic-123',
+                ...signedResponse('lic-123')['data'],
                 'purchase_code' => 'pc-123',
                 'type' => 'extended',
                 'purchase_at' => '2025-01-01',
@@ -92,8 +96,9 @@ it('verifies module license successfully', function (): void {
         '*' => Http::response(json_encode([
             'status' => 'success',
             'data' => [
-                'id' => 'lic-module-123',
+                ...signedResponse('lic-module-123', TEST_MODULE_ID)['data'],
                 'module' => [
+                    'id' => TEST_MODULE_ID,
                     'name' => 'AwesomeModule',
                     'email' => 'test@example.com',
                 ],
@@ -102,7 +107,8 @@ it('verifies module license successfully', function (): void {
         ]), 200, ['Content-Type' => 'application/json']),
     ]);
 
-    $result = App::verifyLicense('lic-module-123', 1);
+    createFakeModule('AwesomeModule', ['id' => TEST_MODULE_ID]);
+    $result = App::verifyLicense('lic-module-123', TEST_MODULE_ID);
 
     expect($result)->toBeArray()->toHaveCount(2);
     expect($result[0]->key)->toBe('lic-module-123');

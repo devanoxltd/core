@@ -3,8 +3,9 @@
 declare(strict_types=1);
 
 return [
+    'central_only' => 'Manage installation licenses and module state from the central application.',
     'requirements_not_fulfilled' => 'Module :module cannot be enabled due to unmet requirements.',
-    'missing_required' => 'Module :module requires a module that is not installed. Module :module is disabled. Required module ID: :required',
+    'missing_required' => 'Module :module requires a module that is not installed. Required module ID: :required',
     'duplicate_id' => 'Module :module shares identifier :id with enabled module :other.',
     'matches_app_id' => 'Module :module cannot reuse application identifier :id.',
     'commands' => [
@@ -31,6 +32,7 @@ return [
             'all_processed' => 'All valid modules processed successfully.',
         ],
         'disable' => [
+            'issuer' => 'The central License module must remain enabled for issuer recovery.',
             'none_enabled' => 'There are no enabled modules to disable.',
             'prompt_select' => 'Which module do you want to disable?',
             'confirm_all' => 'Are you sure you want to disable all modules?',

@@ -10,7 +10,7 @@ use Illuminate\Support\Facades\Http;
 beforeEach(function (): void {
     License::query()->delete();
     config(['app.url' => 'https://example.com']);
-    config(['app.id' => 'app-id']);
+    config(['app.id' => TEST_APP_ID]);
     config(['app.version' => '1.0.0']);
 });
 
@@ -24,7 +24,7 @@ it('always uses the read-only license server url ignoring config overrides', fun
     fakeVerifyResponse([
         'status' => 'success',
         'data' => [
-            'id' => 'lic-readonly',
+            ...signedResponse('lic-readonly')['data'],
             'status' => 'valid',
         ],
     ]);
@@ -56,7 +56,7 @@ it('creates a core license on successful verification', function (): void {
     fakeVerifyResponse([
         'status' => 'success',
         'data' => [
-            'id' => 'license-id',
+            ...signedResponse('license-id')['data'],
             'purchase_code' => 'PC123',
             'type' => 'extended',
             'purchase_at' => '2025-01-01 00:00:00',
@@ -65,7 +65,7 @@ it('creates a core license on successful verification', function (): void {
         ],
     ]);
 
-    [$license, $response] = App::verifyLicense('key');
+    [$license, $response] = App::verifyLicense('license-id');
 
     expect($license)->toBeInstanceOf(License::class)
         ->and($license->key)->toBe('license-id')
@@ -74,20 +74,21 @@ it('creates a core license on successful verification', function (): void {
 });
 
 it('creates a module license on successful verification', function (): void {
+    createFakeModule('TestModule', ['id' => TEST_MODULE_ID]);
     fakeVerifyResponse([
         'status' => 'success',
         'data' => [
-            'id' => 'module-license-id',
+            ...signedResponse('module-license-id', TEST_MODULE_ID)['data'],
             'purchase_code' => 'PC456',
             'type' => 'regular',
             'purchase_at' => '2025-01-01 00:00:00',
             'support_until' => '2026-01-01 00:00:00',
             'status' => 'valid',
-            'module' => ['name' => 'TestModule'],
+            'module' => ['id' => TEST_MODULE_ID, 'name' => 'TestModule'],
         ],
     ]);
 
-    [$license, $response] = App::verifyLicense('key', 123);
+    [$license, $response] = App::verifyLicense('module-license-id', TEST_MODULE_ID);
 
     expect($license)->toBeInstanceOf(License::class)
         ->and($license->key)->toBe('module-license-id')
@@ -105,14 +106,14 @@ it('prefers local module name, updates existing license in place, and deactivate
         'module_name' => 'LocalFolder',
     ]);
 
-    createFakeModule('LocalFolder', ['id' => 'local-folder']);
-    $token = signedTestCertificate('local-folder');
+    createFakeModule('LocalFolder', ['id' => TEST_MODULE_ID]);
+    $token = signedTestCertificate('new-key', TEST_MODULE_ID, ['license_exp' => now()->addMonth()->timestamp, 'grace_until' => now()->addMonth()->addWeek()->timestamp]);
     $serverUrl = LicenseConfig::serverUrl();
     Http::fake([
         $serverUrl . '/api/license/verify' => Http::response(json_encode([
             'status' => 'success',
             'data' => [
-                'id' => 'new-key',
+                'id' => 'new-key', 'activation_id' => 1, 'uuid' => TEST_SUBJECT,
                 'purchase_code' => 'PC789',
                 'type' => 'regular',
                 'purchase_at' => '2026-01-01 00:00:00',
@@ -120,14 +121,14 @@ it('prefers local module name, updates existing license in place, and deactivate
                 'expires_at' => now()->addMonth()->toISOString(),
                 'grace_until' => now()->addMonth()->addWeek()->toISOString(),
                 'status' => 'valid',
-                'module' => ['name' => 'Display Title'],
+                'module' => ['id' => TEST_MODULE_ID, 'name' => 'Display Title'],
                 'offline_token' => ['token' => $token],
             ],
         ]), 200, ['Content-Type' => 'application/json']),
         $serverUrl . '/api/license/deactivate' => Http::response(['status' => 'success'], 200),
     ]);
 
-    [$license] = App::verifyLicense('new-key', 'local-folder', 'LocalFolder');
+    [$license] = App::verifyLicense('new-key', TEST_MODULE_ID, 'LocalFolder');
 
     expect(License::query()->count())->toBe(1)
         ->and($license->key)->toBe('new-key')
@@ -139,10 +140,11 @@ it('prefers local module name, updates existing license in place, and deactivate
 
     Http::assertSent(fn ($request): bool => $request->url() === $serverUrl . '/api/license/deactivate'
         && $request['license'] === 'old-key'
-        && $request['module_id'] === 'local-folder');
+        && $request['module_id'] === TEST_MODULE_ID);
 });
 
-it('migrates an existing key saved under a display module name without violating unique constraint', function (): void {
+it('preserves a different local module scope even with a shared display name', function (): void {
+    createFakeModule('LocalFolder', ['id' => TEST_MODULE_ID]);
     License::query()->create([
         'key' => 'same-key',
         'status' => 'valid',
@@ -155,16 +157,16 @@ it('migrates an existing key saved under a display module name without violating
         LicenseConfig::serverUrl() . '/api/license/verify' => Http::response(json_encode([
             'status' => 'success',
             'data' => [
-                'id' => 'same-key',
+                ...signedResponse('same-key', TEST_MODULE_ID)['data'],
                 'status' => 'valid',
-                'module' => ['name' => 'Old Display Name'],
+                'module' => ['id' => TEST_MODULE_ID, 'name' => 'Old Display Name'],
             ],
         ]), 200, ['Content-Type' => 'application/json']),
     ]);
 
-    [$license] = App::verifyLicense('same-key', 'local-folder', 'LocalFolder');
+    [$license] = App::verifyLicense('same-key', TEST_MODULE_ID, 'LocalFolder');
 
-    expect(License::query()->count())->toBe(1)
+    expect(License::query()->count())->toBe(2)
         ->and($license->module_name)->toBe('LocalFolder');
 });
 
@@ -187,7 +189,8 @@ it('verifies offline tokens across active and previous rollover public keys and 
     };
 
     $basePayload = [
-        'product' => 'app-id',
+        'activation_id' => 1, 'key_hash' => hash('sha256', 'key'), 'sub' => TEST_SUBJECT, 'license_exp' => null, 'grace_until' => null,
+        'product' => TEST_APP_ID,
         'module' => null,
         'domain' => 'example.com',
         'status' => 'active',
@@ -206,16 +209,16 @@ it('verifies offline tokens across active and previous rollover public keys and 
         'core.license.key_id' => 'kid-new',
         'core.license.previous_keys' => $previousKeys,
     ]);
-    expect(App::verifyOfflineToken($newToken, 'app-id', null, 'example.com'))->toBeNull();
+    expect(App::verifyOfflineToken($newToken, TEST_APP_ID, null, 'example.com'))->toBeNull();
 
     // Direct crypto verification helper supports active and previous rollover public keys
     $verify = new ReflectionMethod(App::class, 'verifySignedTokenWithKeys');
 
-    expect($verify->invoke(null, $oldToken, $newPublicKey, 'kid-new', $previousKeys, 'app-id', null, 'example.com'))->not->toBeNull()
-        ->and($verify->invoke(null, $newToken, $newPublicKey, 'kid-new', $previousKeys, 'app-id', null, 'example.com'))->not->toBeNull()
-        ->and($verify->invoke(null, $expiredToken, $newPublicKey, 'kid-new', $previousKeys, 'app-id', null, 'example.com'))->toBeNull()
-        ->and($verify->invoke(null, $wrongDomainToken, $newPublicKey, 'kid-new', $previousKeys, 'app-id', null, 'example.com'))->toBeNull()
-        ->and($verify->invoke(null, 'invalid.token', $newPublicKey, 'kid-new', $previousKeys, 'app-id', null, 'example.com'))->toBeNull();
+    expect($verify->invoke(null, $oldToken, $newPublicKey, 'kid-new', $previousKeys, TEST_APP_ID, null, 'example.com'))->not->toBeNull()
+        ->and($verify->invoke(null, $newToken, $newPublicKey, 'kid-new', $previousKeys, TEST_APP_ID, null, 'example.com'))->not->toBeNull()
+        ->and($verify->invoke(null, $expiredToken, $newPublicKey, 'kid-new', $previousKeys, TEST_APP_ID, null, 'example.com'))->toBeNull()
+        ->and($verify->invoke(null, $wrongDomainToken, $newPublicKey, 'kid-new', $previousKeys, TEST_APP_ID, null, 'example.com'))->toBeNull()
+        ->and($verify->invoke(null, 'invalid.token', $newPublicKey, 'kid-new', $previousKeys, TEST_APP_ID, null, 'example.com'))->toBeNull();
 });
 
 it('covers offline token validation edge cases and deactivate failure fallback', function (): void {
@@ -234,8 +237,9 @@ it('covers offline token validation edge cases and deactivate failure fallback',
 
     $verify = new ReflectionMethod(App::class, 'verifySignedTokenWithKeys');
     $basePayload = [
-        'product' => 'app-id',
-        'module' => 'mod-a',
+        'activation_id' => 1, 'key_hash' => hash('sha256', 'key'), 'sub' => TEST_SUBJECT, 'license_exp' => null, 'grace_until' => null,
+        'product' => TEST_APP_ID,
+        'module' => TEST_MODULE_ID,
         'domain' => 'example.com',
         'status' => 'active',
         'iat' => now()->timestamp,
@@ -260,39 +264,16 @@ it('covers offline token validation edge cases and deactivate failure fallback',
         ->and($verify->invoke(null, $futureIat, $publicKey, 'k1', []))->toBeNull()
         ->and($verify->invoke(null, $inactive, $publicKey, 'k1', []))->toBeNull()
         ->and($verify->invoke(null, $valid, $publicKey, 'k1', [], 'wrong-app'))->toBeNull()
-        ->and($verify->invoke(null, $valid, $publicKey, 'k1', [], 'app-id', 'wrong-mod'))->toBeNull()
-        ->and($verify->invoke(null, $valid, $publicKey, 'k1', [], 'app-id', 'mod-a', 'example.com'))->not->toBeNull();
+        ->and($verify->invoke(null, $valid, $publicKey, 'k1', [], TEST_APP_ID, 'wrong-mod'))->toBeNull()
+        ->and($verify->invoke(null, $valid, $publicKey, 'k1', [], TEST_APP_ID, TEST_MODULE_ID, 'example.com'))->not->toBeNull();
 });
 
 it('allows reusing the same license key across multiple modules without overwriting rows', function (): void {
-    Http::fake([
-        LicenseConfig::serverUrl() . '/api/license/verify' => Http::sequence()
-            ->push([
-                'status' => 'success',
-                'data' => [
-                    'id' => 'DEV-SHARED-MODULE-KEY',
-                    'status' => 'valid',
-                    'type' => 'regular',
-                    'module' => ['name' => 'Module One'],
-                    'purchase_at' => now()->toISOString(),
-                    'support_until' => now()->addYear()->toISOString(),
-                ],
-            ])
-            ->push([
-                'status' => 'success',
-                'data' => [
-                    'id' => 'DEV-SHARED-MODULE-KEY',
-                    'status' => 'valid',
-                    'type' => 'regular',
-                    'module' => ['name' => 'Module Two'],
-                    'purchase_at' => now()->toISOString(),
-                    'support_until' => now()->addYear()->toISOString(),
-                ],
-            ]),
-    ]);
-
-    [$first] = App::verifyLicense('DEV-SHARED-MODULE-KEY', 'mod-uuid-1', 'ModuleOne');
-    [$second] = App::verifyLicense('DEV-SHARED-MODULE-KEY', 'mod-uuid-2', 'ModuleTwo');
+    createFakeModule('ModuleOne', ['id' => TEST_MODULE_ID]);
+    createFakeModule('ModuleTwo', ['id' => TEST_SUBJECT]);
+    Http::fake(['*' => Http::sequence()->push(signedResponse('DEV-SHARED-MODULE-KEY', TEST_MODULE_ID))->push(signedResponse('DEV-SHARED-MODULE-KEY', TEST_SUBJECT))]);
+    [$first] = App::verifyLicense('DEV-SHARED-MODULE-KEY', TEST_MODULE_ID, 'ModuleOne');
+    [$second] = App::verifyLicense('DEV-SHARED-MODULE-KEY', TEST_SUBJECT, 'ModuleTwo');
 
     expect($first->id)->not->toBe($second->id)
         ->and($first->fresh()->module_name)->toBe('ModuleOne')
@@ -301,6 +282,9 @@ it('allows reusing the same license key across multiple modules without overwrit
 });
 
 it('keeps a shared domain seat until the last module changes keys', function (): void {
+    createFakeModule('Reports', ['id' => TEST_MODULE_ID]);
+    createFakeModule('Billing', ['id' => TEST_SUBJECT]);
+
     foreach (['Reports', 'Billing'] as $module) {
         License::query()->create([
             'key' => 'shared', 'status' => 'valid', 'purchase_at' => now(),
@@ -309,24 +293,24 @@ it('keeps a shared domain seat until the last module changes keys', function ():
     }
 
     Http::fake([
-        LicenseConfig::serverUrl() . '/api/license/verify' => Http::response(['status' => 'success', 'data' => ['status' => 'valid']]),
+        LicenseConfig::serverUrl() . '/api/license/verify' => Http::sequence()->push(signedResponse('replacement-a', TEST_MODULE_ID))->push(signedResponse('replacement-b', TEST_SUBJECT)),
         LicenseConfig::serverUrl() . '/api/license/deactivate' => Http::response(['status' => 'success']),
     ]);
 
-    App::verifyLicense('replacement-a', 'reports-id', 'Reports');
+    App::verifyLicense('replacement-a', TEST_MODULE_ID, 'Reports');
     Http::assertSentCount(1);
     expect(License::query()->isModule('Billing')->firstOrFail()->key)->toBe('shared');
 
-    App::verifyLicense('replacement-b', 'billing-id', 'Billing');
+    App::verifyLicense('replacement-b', TEST_SUBJECT, 'Billing');
     Http::assertSentCount(3);
     Http::assertSent(fn ($request): bool => $request->url() === LicenseConfig::serverUrl() . '/api/license/deactivate'
-        && $request['license'] === 'shared' && $request['module_id'] === 'billing-id');
+        && $request['license'] === 'shared' && $request['module_id'] === TEST_SUBJECT);
 });
 
 it('preserves the current seat when a replacement response cannot authorize access', function (array $data): void {
-    $license = License::query()->create([
+    $license = License::query()->create(signedAttributes([
         'key' => 'original', 'status' => 'valid', 'purchase_at' => now(), 'last_checked_at' => now(),
-    ]);
+    ]));
     fakeVerifyResponse(['status' => 'success', 'data' => $data]);
     expect(fn (): array => App::verifyLicense('replacement'))->toThrow(Exception::class)
         ->and($license->refresh()->key)->toBe('original');
@@ -342,39 +326,101 @@ it('does not repurpose the application record when the issuer omits a module nam
     License::query()->create(['key' => 'shared', 'is_module' => false]);
     fakeVerifyResponse(['status' => 'success', 'data' => ['status' => 'valid']]);
 
-    expect(fn (): array => App::verifyLicense('shared', 'reports-id'))->toThrow(Exception::class)
+    expect(fn (): array => App::verifyLicense('shared', TEST_MODULE_ID))->toThrow(Exception::class)
         ->and(License::query()->isCore()->count())->toBe(1)
         ->and(License::query()->count())->toBe(1);
 });
 
 it('applies an explicit issuer denial only to the submitted key and module', function (): void {
-    createFakeModule('Reports', ['id' => 'reports']);
+    createFakeModule('Reports', ['id' => TEST_MODULE_ID]);
+    createFakeModule('Billing', ['id' => TEST_SUBJECT]);
 
     foreach (['Reports', 'Billing'] as $name) {
-        License::query()->create([
+        License::query()->create(signedAttributes([
             'key' => 'shared', 'module_name' => $name, 'is_module' => true, 'status' => 'valid',
             'purchase_at' => now(), 'last_checked_at' => now(),
-        ]);
+        ]));
     }
 
     fakeVerifyResponse(['status' => 'error', 'message' => 'Revoked'], 403);
-    expect(fn (): array => App::verifyLicense('different', 'reports', 'Reports'))->toThrow(Exception::class, 'Revoked')
+    expect(fn (): array => App::verifyLicense('different', TEST_MODULE_ID, 'Reports'))->toThrow(Exception::class, 'Revoked')
         ->and(License::isValidLicense('Reports'))->toBeTrue()
-        ->and(fn (): array => App::verifyLicense('shared', 'reports', 'Reports'))->toThrow(Exception::class, 'Revoked')
+        ->and(fn (): array => App::verifyLicense('shared', TEST_MODULE_ID, 'Reports'))->toThrow(Exception::class, 'Revoked')
         ->and(License::isValidLicense('Reports'))->toBeFalse()
         ->and(License::isValidLicense('Billing'))->toBeTrue();
 });
 
 it('invalidates a rejected application key without changing a module with the same key', function (): void {
     foreach ([null, 'Reports'] as $name) {
-        License::query()->create([
+        License::query()->create(signedAttributes([
             'key' => 'same', 'module_name' => $name, 'is_module' => $name !== null, 'status' => 'valid',
             'purchase_at' => now(), 'last_checked_at' => now(),
-        ]);
+        ]));
     }
 
     fakeVerifyResponse(['status' => 'error', 'message' => 'Unknown key'], 404);
     expect(fn (): array => App::verifyLicense('same'))->toThrow(Exception::class)
         ->and(License::isValidLicense())->toBeFalse()
         ->and(License::isValidLicense('Reports'))->toBeTrue();
+});
+
+it('rejects incomplete or inconsistent response metadata even with a valid certificate', function (string $field, mixed $value): void {
+    $response = signedResponse('candidate');
+
+    if ($value === 'omit') {
+        unset($response['data'][$field]);
+    } else {
+        $response['data'][$field] = $value;
+    }
+
+    fakeVerifyResponse($response);
+    expect(fn (): array => App::verifyLicense('candidate'))->toThrow(Exception::class)
+        ->and(License::query()->count())->toBe(0);
+})->with([
+    ['activation_id', 'omit'], ['activation_id', null], ['activation_id', 2], ['uuid', TEST_MODULE_ID],
+    ['domain', 'other.test'], ['product', ['id' => TEST_MODULE_ID]], ['module_id', TEST_MODULE_ID],
+]);
+
+it('invalidates released seats and leaves the scheduler idle until explicit activation', function (): void {
+    $license = License::query()->create(signedAttributes(['key' => 'release', 'status' => 'valid', 'last_checked_at' => now()]));
+    Http::fakeSequence()->push([], 503)->push(['status' => 'success']);
+    expect(App::deactivateLicenseKey('release'))->toBeFalse()->and($license->refresh()->isValid())->toBeTrue()
+        ->and(App::deactivateLicenseKey('release'))->toBeTrue()->and($license->refresh()->isValid())->toBeFalse()
+        ->and($license->needsRefresh())->toBeFalse();
+    $this->artisan('devanox:license-check', ['--force' => true])->assertSuccessful();
+    Http::assertSentCount(2);
+});
+
+it('fails before contacting the issuer with malformed installation identifiers', function (mixed $appId, mixed $moduleId): void {
+    config(['app.id' => $appId]);
+    Http::fake();
+    expect(fn (): array => App::verifyLicense('unsubmitted', $moduleId))->toThrow(Exception::class);
+    Http::assertNothingSent();
+})->with([[null, null], ['invalid', null], [TEST_APP_ID, 123]]);
+
+it('can restrict but never expand the pinned trust set and rechecks deadlines within a request', function (): void {
+    $token = signedTestCertificate('scope');
+    $pin = LicenseConfig::publicKey();
+    $mode = new ReflectionProperty(app(), 'isRunningInConsole');
+    $console = $mode->getValue(app());
+
+    try {
+        $mode->setValue(app(), false);
+        expect(LicenseConfig::trustsSigner('test', $pin))->toBeTrue()
+            ->and(LicenseConfig::isIssuerFor(null))->toBeFalse()
+            ->and(LicenseConfig::isIssuerFor('License'))->toBeFalse()
+            ->and(App::verifyOfflineToken($token, allowedKeys: ['test' => $pin]))->toBeArray()
+            ->and(App::verifyOfflineToken($token, allowedKeys: ['test' => 'wrong']))->toBeNull()
+            ->and(App::verifyOfflineToken($token, expectedDomain: 'other.test'))->toBeNull();
+        $this->travel(1)->day();
+        expect(App::verifyOfflineToken($token))->toBeNull();
+    } finally {
+        $mode->setValue(app(), $console);
+    }
+});
+
+it('rejects certificates without a key id before signature selection', function (): void {
+    $header = mb_rtrim(strtr(base64_encode('{"alg":"EdDSA","typ":"CLV"}'), '+/', '-_'), '=');
+    [, $payload, $signature] = explode('.', signedTestCertificate('incomplete'));
+    expect(App::verifyOfflineToken("{$header}.{$payload}.{$signature}"))->toBeNull();
 });

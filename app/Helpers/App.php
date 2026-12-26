@@ -4,13 +4,15 @@ declare(strict_types=1);
 
 namespace Devanox\Core\Helpers;
 
+use Devanox\Core\Contracts\Models\Tenant;
 use Devanox\Core\Models\License;
 use Devanox\Core\Support\LicenseConfig;
 use Devanox\Core\Support\Module;
 use Exception;
-use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Http\Client\Response;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Str;
 use Throwable;
 
 final class App
@@ -22,153 +24,165 @@ final class App
      */
     public static function verifyLicense(string $licenseKey, int|string|null $moduleId = null, ?string $localModuleName = null): array
     {
-        $verifyUrl = LicenseConfig::serverUrl() . '/api/license/verify';
-        $domain = self::resolveDomain();
+        throw_if(tenant() instanceof Tenant, Exception::class, __('core::module.central_only'));
 
-        $response = Http::acceptJson()
-            ->withoutRedirecting()
-            ->timeout(10)
-            ->retry(3, 100, throw: false)
-            ->post($verifyUrl, [
-                'application_id' => config('app.id'),
-                'version' => config('app.version', '1.0.0'),
-                'license' => $licenseKey,
-                'domain' => $domain,
-                'module_id' => $moduleId,
-                'include_offline_token' => true,
-            ]);
+        $appId = config('app.id');
 
-        if (! $response->successful()) {
-            if (in_array($response->status(), [403, 404], true) && $response->json('status') === 'error') {
-                $current = License::query()->where('key', $licenseKey);
-
-                if ($moduleId === null) {
-                    $current->isCore()->update(['status' => 'invalid']);
-                } elseif ($localModuleName !== null && (Module::config($localModuleName)['id'] ?? null) === $moduleId) {
-                    $current->isModule($localModuleName)->update(['status' => 'invalid']);
-                }
-            }
-
-            $message = $response->json('message');
-            $message = is_string($message) ? $message : __('core::app.exception.error');
-
-            throw new Exception($message);
-        }
-
-        /** @var object{status: string, data: object{id?: string, purchase_code?: string|null, type?: string, purchase_at?: string|null, support_until?: string|null, expires_at?: string|null, grace_until?: string|null, status?: string, module?: object{name?: string}|null, offline_token?: object{token?: string}|null}, message?: string}|null $responseData */
-        $responseData = $response->object();
-
-        if ($responseData === null || ! isset($responseData->status) || $responseData->status !== 'success' || ! is_object($responseData->data ?? null)) {
-            $message = $responseData->message ?? __('core::app.exception.error');
-
-            throw new Exception(is_string($message) ? $message : __('core::app.exception.error'));
-        }
-
-        $data = $responseData->data;
-        $module = property_exists($data, 'module') ? $data->module : null;
-        $serverModuleName = is_object($module) && property_exists($module, 'name')
-            ? $module->name
-            : null;
-        $isModule = $moduleId !== null;
-        $moduleName = is_string($localModuleName) && mb_trim($localModuleName) !== ''
-            ? mb_trim($localModuleName)
-            : $serverModuleName;
-
-        if ($isModule && (! is_string($moduleName) || mb_trim($moduleName) === '')) {
+        if (! is_string($appId) || ! Str::isUuid($appId) || ! is_string(parse_url(config()->string('app.url', ''), PHP_URL_HOST))) {
             throw new Exception(__('core::app.exception.error'));
         }
 
-        $offlineToken = property_exists($data, 'offline_token')
-            && is_object($data->offline_token)
-            && is_string($data->offline_token->token ?? null)
-            && $data->offline_token->token !== ''
-            ? $data->offline_token->token
-            : null;
+        if ($moduleId !== null) {
+            if (! is_string($moduleId) || ! Str::isUuid($moduleId)) {
+                throw new Exception(__('core::app.exception.error'));
+            }
 
-        $newKey = is_string($data->id ?? null) && $data->id !== '' ? $data->id : $licenseKey;
+            $moduleId = mb_strtolower($moduleId);
+            $localModuleName ??= Module::get()->first(static fn (object $item): bool => mb_strtolower((string) $item->id) === $moduleId)?->name;
+            $installedId = is_string($localModuleName) && preg_match('/\A[A-Za-z][A-Za-z0-9]*\z/', $localModuleName) ? Module::config($localModuleName)['id'] ?? null : null;
 
-        /** @var License|null $license */
-        $license = License::query()
-            ->when($isModule, fn (Builder $query): Builder => $query->isModule((string) $moduleName))
-            ->unless($isModule, fn (Builder $query): Builder => $query->isCore())
-            ->first();
-
-        if (! $license instanceof License) {
-            /** @var License $license */
-            $license = License::query()
-                ->where('key', $newKey)
-                ->when(
-                    $isModule,
-                    fn (Builder $query): Builder => $query
-                        ->where('is_module', true)
-                        ->where(function (Builder $inner) use ($moduleName, $serverModuleName): void {
-                            $inner->where('module_name', (string) $moduleName);
-
-                            if (is_string($serverModuleName) && $serverModuleName !== '' && $serverModuleName !== $moduleName) {
-                                $inner->orWhere('module_name', $serverModuleName);
-                            }
-                        }),
-                )
-                ->unless($isModule, fn (Builder $query): Builder => $query->isCore())
-                ->firstOrNew();
+            if (! is_string($localModuleName) || ! preg_match('/\A[A-Za-z][A-Za-z0-9]*\z/', $localModuleName)
+                || ! is_string($installedId) || mb_strtolower($installedId) !== $moduleId || $moduleId === mb_strtolower($appId)) {
+                throw new Exception(__('core::app.exception.error'));
+            }
+        } else {
+            $localModuleName = null;
         }
 
-        $previousKey = $license->exists && $license->key !== '' && $license->key !== $newKey
-            ? $license->key
-            : null;
-        $previousModuleName = $license->module_name;
+        /** @var array{0: License, 1: object} $verified */
+        $verified = Cache::lock('license.verify.' . ($localModuleName ?? 'core'), 60)->block(5, static function () use ($licenseKey, $moduleId, $localModuleName, $appId): array {
+            $query = $localModuleName === null ? License::query()->isCore() : License::query()->isModule($localModuleName);
+            $license = $query->first() ?? new License;
+            $previousKey = $license->exists ? $license->key : null;
+            $previousSeat = $license->activation_id;
+            $response = Http::acceptJson()->withoutRedirecting()->timeout(10)
+                ->post(LicenseConfig::serverUrl() . '/api/license/verify', [
+                    'application_id' => mb_strtolower($appId),
+                    'version' => config('app.version', '1.0.0'),
+                    'license' => $licenseKey,
+                    'domain' => self::resolveDomain(),
+                    'module_id' => $moduleId,
+                    'include_offline_token' => true,
+                ]);
 
-        $license->fill([
-            'key' => $newKey,
+            if (! $response->successful() || $response->json('status') !== 'success' || self::isDenial($response)) {
+                if ($previousKey === $licenseKey && self::isDenial($response)) {
+                    $license->invalidate();
+                }
+
+                $message = $response->json('message');
+
+                throw new Exception(is_string($message) ? $message : __('core::app.exception.error'));
+            }
+
+            $result = $response->object();
+            $license->fill(['key' => $licenseKey, 'is_module' => $moduleId !== null, 'module_name' => $localModuleName]);
+
+            if (! is_object($result) || ! is_object($result->data ?? null) || ! self::storeVerification($license, $result->data, false)) {
+                throw new Exception(__('core::app.exception.error'));
+            }
+
+            if (is_string($previousKey) && $previousKey !== '' && $previousKey !== $licenseKey
+                && ! License::query()->where('key', $previousKey)->exists()) {
+                self::deactivateLicenseKey($previousKey, $moduleId, $previousSeat);
+            }
+
+            return [$license->refresh(), $result];
+        });
+
+        return $verified;
+    }
+
+    public static function isDenial(Response $response): bool
+    {
+        return (in_array($response->status(), [403, 404], true) && $response->json('status') === 'error')
+            || ($response->successful() && in_array($response->json('data.status'), ['invalid', 'suspended', 'revoked', 'expired'], true));
+    }
+
+    public static function storeVerification(License $license, object $data, bool $refresh): bool
+    {
+        $certificate = $data->offline_token ?? null;
+
+        if (! is_object($certificate) || ! is_string($data->uuid ?? null) || ! is_int($data->activation_id ?? null)
+            || ! is_string($certificate->token ?? null)
+            || ($refresh && ($license->license_uuid !== mb_strtolower($data->uuid) || $license->activation_id !== $data->activation_id))) {
+            return false;
+        }
+
+        $module = $license->is_module ? Module::config((string) $license->module_name)['id'] ?? null : null;
+
+        if ((property_exists($data, 'domain') && (! is_string($data->domain) || self::canonicalDomain($data->domain) !== self::canonicalDomain(self::resolveDomain())))
+            || (property_exists($data, 'product') && (! is_object($data->product) || ! self::matchesIdentifier($data->product->id ?? null, config('app.id'))))
+            || (property_exists($data, 'module_id') && ! self::matchesIdentifier($data->module_id, $module))
+            || (isset($data->module) && (! is_object($data->module) || ! self::matchesIdentifier($data->module->id ?? null, $module)))) {
+            return false;
+        }
+
+        $candidate = clone $license;
+        $candidate->fill([
+            'license_uuid' => mb_strtolower($data->uuid),
+            'activation_id' => $data->activation_id,
             'purchase_code' => $data->purchase_code ?? null,
             'type' => $data->type ?? 'regular',
             'purchase_at' => $data->purchase_at ?? now(),
-            'support_until' => property_exists($data, 'support_until') ? $data->support_until : null,
-            'expires_at' => property_exists($data, 'expires_at') ? $data->expires_at : null,
-            'grace_until' => property_exists($data, 'grace_until') ? $data->grace_until : null,
-            'signature' => $offlineToken,
-            'is_module' => $isModule,
-            'module_name' => $moduleName,
-            'status' => $data->status ?? 'valid',
+            'support_until' => $data->support_until ?? null,
+            'expires_at' => $data->expires_at ?? null,
+            'grace_until' => $data->grace_until ?? null,
+            'signature' => $certificate->token,
+            'status' => $data->status ?? null,
             'last_checked_at' => now(),
+            'refresh_failures' => 0,
+            'refresh_after' => null,
         ]);
 
-        if (! $license->acceptsVerification($data)) {
-            throw new Exception(__('core::app.exception.error'));
+        if (! $candidate->acceptsVerification($data)) {
+            return false;
         }
 
-        $license->save();
-
-        if ($previousKey !== null && ! License::query()->where('key', $previousKey)->exists()) {
-            self::deactivateLicenseKey($previousKey, $moduleId);
+        if ($license->exists) {
+            return $license->commitResult($candidate->getDirty());
         }
 
-        if ($previousModuleName !== null && $previousModuleName !== $moduleName) {
-            Cache::forget('license.valid.' . $previousModuleName);
-        }
+        $license->fill($candidate->getAttributes())->saveOrFail();
+        Cache::forget('license.valid.' . ($license->module_name ?? 'core'));
 
-        Cache::forget($moduleName !== null ? 'license.valid.' . $moduleName : 'license.valid.core');
-
-        return [$license, $responseData];
+        return true;
     }
 
     /**
      * Release an active seat on the license server for the given key (best-effort).
      */
-    public static function deactivateLicenseKey(string $licenseKey, int|string|null $moduleId = null): bool
+    public static function deactivateLicenseKey(string $licenseKey, int|string|null $moduleId = null, ?int $activationId = null): bool
     {
+        if (tenant() instanceof Tenant) {
+            return false;
+        }
+
         try {
+            $records = License::query()->where('key', $licenseKey)->get();
+            $activationId ??= $records->first()?->activation_id;
             $response = Http::acceptJson()
                 ->withoutRedirecting()
                 ->timeout(10)
                 ->post(LicenseConfig::serverUrl() . '/api/license/deactivate', [
                     'application_id' => config('app.id'),
+                    'activation_id' => $activationId,
                     'module_id' => $moduleId,
                     'license' => $licenseKey,
                     'domain' => self::resolveDomain(),
                 ]);
 
-            return $response->successful();
+            if ((! $response->successful() || $response->json('status') !== 'success') && ! self::isDenial($response)) {
+                return false;
+            }
+
+            foreach ($records as $record) {
+                if ($record->activation_id === $activationId) {
+                    $record->invalidate();
+                }
+            }
+
+            return true;
         } catch (Throwable) {
             return false;
         }
@@ -176,9 +190,9 @@ final class App
 
     /**
      * Verify a compact Ed25519 offline license certificate locally using read-only
-     * keys from LicenseConfig. Supports rollover via LicenseConfig::PREVIOUS_KEYS
-     * matched by header kid.
+     * keys from LicenseConfig. The issuer may further restrict the accepted pins.
      *
+     * @param  array<string, string>|null  $allowedKeys
      * @return array<string, mixed>|null
      */
     public static function verifyOfflineToken(
@@ -186,16 +200,35 @@ final class App
         ?string $expectedProduct = null,
         ?string $expectedModule = null,
         ?string $expectedDomain = null,
+        ?array $allowedKeys = null,
     ): ?array {
+        $active = LicenseConfig::publicKey();
+        $id = LicenseConfig::keyId();
+        $keys = [...LicenseConfig::previousKeys(), ...LicenseConfig::nextKeys()];
+
+        if ($allowedKeys !== null) {
+            if ($id === null || ($allowedKeys[$id] ?? null) !== $active) {
+                $active = null;
+            }
+
+            $keys = array_values(array_filter($keys, static fn (array $entry): bool => ($allowedKeys[$entry['key_id']] ?? null) === $entry['public_key']));
+        }
+
         return self::verifySignedTokenWithKeys(
             token: $token,
-            activePublicKey: LicenseConfig::publicKey(),
-            activeKeyId: LicenseConfig::keyId(),
-            previousKeys: LicenseConfig::previousKeys(),
+            activePublicKey: $active,
+            activeKeyId: $id,
+            previousKeys: $keys,
             expectedProduct: $expectedProduct,
             expectedModule: $expectedModule,
             expectedDomain: $expectedDomain,
         );
+    }
+
+    private static function matchesIdentifier(mixed $value, mixed $expected): bool
+    {
+        return ($expected === null && $value === null)
+            || (is_string($expected) && is_string($value) && mb_strtolower($value) === mb_strtolower($expected));
     }
 
     /**
@@ -237,10 +270,16 @@ final class App
         }
 
         $kid = is_string($header['kid'] ?? null) && $header['kid'] !== '' ? $header['kid'] : null;
-        $candidates = self::candidatePublicKeys($activePublicKey, $activeKeyId, $previousKeys, $kid);
-        $valid = false;
 
-        foreach ($candidates as $encodedPublicKey) {
+        if ($kid === null) {
+            return null;
+        }
+
+        $candidates = self::candidatePublicKeys($activePublicKey, $activeKeyId, $previousKeys, $kid);
+        $cacheKey = 'core.verified.' . hash('sha256', $token . ':' . implode(',', $candidates));
+        $valid = ! app()->runningInConsole() && request()->attributes->get($cacheKey) === true;
+
+        foreach ($valid ? [] : $candidates as $encodedPublicKey) {
             $publicKey = base64_decode($encodedPublicKey, true);
 
             if ($publicKey === false || $publicKey === '' || mb_strlen($publicKey, '8bit') !== SODIUM_CRYPTO_SIGN_PUBLICKEYBYTES) {
@@ -249,6 +288,10 @@ final class App
 
             if (sodium_crypto_sign_verify_detached($signature, $encodedHeader . '.' . $encodedPayload, $publicKey)) {
                 $valid = true;
+
+                if (! app()->runningInConsole()) {
+                    request()->attributes->set($cacheKey, true);
+                }
 
                 break;
             }
@@ -270,29 +313,46 @@ final class App
             return null;
         }
 
-        if (isset($payload['iat']) && is_int($payload['iat']) && $payload['iat'] > $now + 300) {
+        if (! is_int($payload['iat'] ?? null) || $payload['iat'] > $now + 300
+            || $payload['exp'] <= $payload['iat'] || $payload['exp'] - $payload['iat'] > 604800
+            || ($payload['status'] ?? null) !== 'active'
+            || ! is_int($payload['activation_id'] ?? null) || $payload['activation_id'] < 1
+            || ! is_string($payload['key_hash'] ?? null) || ! preg_match('/\A[a-f0-9]{64}\z/', $payload['key_hash'])
+            || ! is_string($payload['domain'] ?? null) || $payload['domain'] === ''
+            || ! array_key_exists('module', $payload)) {
             return null;
         }
 
-        if (($payload['status'] ?? null) !== 'active') {
+        foreach (['sub', 'product', 'module'] as $claim) {
+            if ($claim === 'module' && $payload[$claim] === null) {
+                continue;
+            }
+
+            if (! is_string($payload[$claim] ?? null) || ! Str::isUuid($payload[$claim])) {
+                return null;
+            }
+
+            $payload[$claim] = mb_strtolower($payload[$claim]);
+        }
+
+        foreach (['license_exp', 'grace_until'] as $field) {
+            if (! array_key_exists($field, $payload) || ($payload[$field] !== null && ! is_int($payload[$field]))) {
+                return null;
+            }
+        }
+
+        $deadline = $payload['grace_until'] ?? $payload['license_exp'];
+
+        if (($deadline !== null && $payload['exp'] > $deadline)
+            || ($payload['grace_until'] !== null && ($payload['license_exp'] === null || $payload['grace_until'] < $payload['license_exp']))
+            || ($expectedProduct !== null && $payload['product'] !== mb_strtolower($expectedProduct))
+            || ($expectedModule !== null && $payload['module'] !== mb_strtolower($expectedModule))) {
             return null;
         }
 
-        $payloadProduct = $payload['product'] ?? null;
+        $payloadDomain = $payload['domain'];
 
-        if ($expectedProduct !== null && ((! is_string($payloadProduct) && ! is_int($payloadProduct)) || (string) $payloadProduct !== $expectedProduct)) {
-            return null;
-        }
-
-        $payloadModule = $payload['module'] ?? null;
-
-        if ($expectedModule !== null && ((! is_string($payloadModule) && ! is_int($payloadModule)) || (string) $payloadModule !== $expectedModule)) {
-            return null;
-        }
-
-        $payloadDomain = $payload['domain'] ?? null;
-
-        if ($expectedDomain !== null && (! is_string($payloadDomain) || self::canonicalDomain($payloadDomain) !== self::canonicalDomain($expectedDomain))) {
+        if ($expectedDomain !== null && self::canonicalDomain($payloadDomain) !== self::canonicalDomain($expectedDomain)) {
             return null;
         }
 
@@ -338,7 +398,7 @@ final class App
         $candidates = [];
 
         if ($activePublicKey !== null && $activePublicKey !== ''
-            && ($kid === null || $activeKeyId === null || $activeKeyId === '' || $activeKeyId === $kid)) {
+            && ($kid === null || $activeKeyId === $kid)) {
             $candidates[] = $activePublicKey;
         }
 
@@ -369,6 +429,6 @@ final class App
 
         $decoded = base64_decode(strtr($value, '-_', '+/'), true);
 
-        return $decoded === false ? null : $decoded;
+        return $decoded !== false && mb_rtrim(strtr(base64_encode($decoded), '+/', '-_'), '=') === mb_rtrim($value, '=') ? $decoded : null;
     }
 }
