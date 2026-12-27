@@ -6,6 +6,7 @@ namespace Devanox\Core\Livewire\Forms;
 
 use Illuminate\Foundation\Auth\User;
 use Illuminate\Support\Facades\Config;
+use Illuminate\Support\Facades\Hash;
 use Illuminate\Validation\Rule;
 use Livewire\Attributes\Locked;
 use Livewire\Form;
@@ -60,7 +61,7 @@ final class UserAccount extends Form
         $user->fill([
             'name' => $this->username,
             'email' => $this->email,
-            'password' => \Illuminate\Support\Facades\Hash::make($this->password),
+            'password' => Hash::make($this->password),
             'email_verified_at' => now(),
         ]);
         $user->save();

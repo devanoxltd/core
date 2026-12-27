@@ -4,12 +4,14 @@ declare(strict_types=1);
 
 use Devanox\Core\Enums\Domain\Status as DomainStatus;
 use Devanox\Core\Enums\Tenant\Status;
+use Devanox\Core\Events\Tenant\Created;
 use Devanox\Core\Models\Tenant;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\Event;
 use Workbench\App\Models\User;
 
 beforeEach(function (): void {
-    Illuminate\Support\Facades\Event::fake([Devanox\Core\Events\Tenant\Created::class]);
+    Event::fake([Created::class]);
     Tenant::query()->forceDelete();
 
     $this->tenant = Tenant::query()->forceCreate([

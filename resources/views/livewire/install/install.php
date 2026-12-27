@@ -8,6 +8,8 @@ use Illuminate\Support\Facades\File;
 use Livewire\Attributes\Locked;
 use Livewire\Component;
 
+use function Devanox\Core\Helpers\isAppInstalled;
+
 new class extends Component
 {
     #[Locked]
@@ -26,7 +28,7 @@ new class extends Component
 
     public function mount(): void
     {
-        abort_if(\Devanox\Core\Helpers\isAppInstalled(), 404);
+        abort_if(isAppInstalled(), 404);
 
         if (! File::exists(InstallerInfo::filePath())) {
             InstallerInfo::create(['version' => config('app.version')]);

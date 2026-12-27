@@ -5,11 +5,13 @@ declare(strict_types=1);
 namespace Devanox\Core\Http\Middleware;
 
 use Closure;
+use Devanox\Core\Contracts\Models\Tenant;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Route;
 use Symfony\Component\HttpFoundation\Response;
 
 use function Devanox\Core\Helpers\isAppInstalled;
+use function Devanox\Core\Helpers\tenancy;
 
 final class InstallApp
 {
@@ -25,9 +27,9 @@ final class InstallApp
         }
 
         if (config('tenancy.enabled') === true) {
-            $tenancy = \Devanox\Core\Helpers\tenancy();
+            $tenancy = tenancy();
 
-            if ($tenancy->tenant === null) {
+            if (! $tenancy->tenant instanceof Tenant) {
                 abort_unless($tenancy->isAppDomain($request->getHost()), 404);
             } elseif (config('tenancy.current') !== null) {
                 abort_unless($tenancy->getTenantByDomain($request->getHost())?->getKey() === $tenancy->tenant->getKey(), 404);

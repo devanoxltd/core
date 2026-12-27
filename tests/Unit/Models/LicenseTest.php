@@ -3,9 +3,14 @@
 declare(strict_types=1);
 
 use Devanox\Core\Models\License;
+use Devanox\Core\Models\Tenant;
 use Devanox\Core\Support\LicenseConfig;
+use Illuminate\Database\Eloquent\Collection;
+use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Carbon;
+
+use function Devanox\Core\Helpers\tenancy;
 
 beforeEach(function (): void {
     License::query()->delete();
@@ -353,11 +358,12 @@ it('does not repeat a routine check after a late success or a deadline-capped re
 
 it('checks the installation certificate against the central URL while a tenant is active', function (): void {
     $license = new License(signedAttributes(['key' => 'installation', 'status' => 'valid', 'purchase_at' => now(), 'last_checked_at' => now(), 'is_module' => false]));
-    $tenant = new Devanox\Core\Models\Tenant;
+    $tenant = new Tenant;
     $tenant->id = 7;
     $tenant->config = ['database' => ['driver' => 'sqlite', 'database' => ':memory:']];
-    $tenant->setRelation('domains', new Illuminate\Database\Eloquent\Collection);
-    \Devanox\Core\Helpers\tenancy()->run($tenant, function () use ($license): void {
+    $tenant->setRelation('domains', new Collection);
+
+    tenancy()->run($tenant, function () use ($license): void {
         expect($license->isValid())->toBeTrue();
     });
 });
@@ -367,7 +373,7 @@ it('upgrades existing licenses without losing their scope or inventing certifica
     expect($connection->getDriverName())->toBe('sqlite')->and($connection->getDatabaseName())->toBe(':memory:');
     $schema = $connection->getSchemaBuilder();
     $schema->drop('licenses');
-    $schema->create('licenses', static function (Illuminate\Database\Schema\Blueprint $table): void {
+    $schema->create('licenses', static function (Blueprint $table): void {
         $table->id();
         $table->string('key');
         $table->boolean('is_module');
@@ -377,6 +383,7 @@ it('upgrades existing licenses without losing their scope or inventing certifica
     $migration = require dirname(__DIR__, 3) . '/database/migrations/2026_12_26_155233_add_verification_state_to_licenses_table.php';
     $migration->up();
     $migration->up();
+
     $record = $connection->table('licenses')->first();
     expect($record->key)->toBe('legacy')->and($record->license_scope)->toBe('reports')
         ->and($record->revision)->toBe(0)->and($record->activation_id)->toBeNull()

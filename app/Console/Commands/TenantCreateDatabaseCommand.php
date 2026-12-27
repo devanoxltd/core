@@ -6,6 +6,7 @@ namespace Devanox\Core\Console\Commands;
 
 use Devanox\Core\Contracts\Models\Tenant as TenantContract;
 use Devanox\Core\Events\Tenant\DatabaseCreated;
+use Devanox\Core\Support\Secret;
 use Illuminate\Console\Attributes\Description;
 use Illuminate\Console\Attributes\Signature;
 use Illuminate\Console\Command;
@@ -106,7 +107,7 @@ final class TenantCreateDatabaseCommand extends Command
                 'port' => $databasePort,
                 'database' => $database,
                 'username' => $databaseUsername,
-                'password' => \Devanox\Core\Support\Secret::encrypt($databasePassword),
+                'password' => Secret::encrypt($databasePassword),
             ],
         ]);
 

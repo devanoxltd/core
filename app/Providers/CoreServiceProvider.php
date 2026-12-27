@@ -43,6 +43,7 @@ use Illuminate\Support\Facades\Blade;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\ServiceProvider;
 use Livewire\Livewire;
+use Livewire\Mechanisms\HandleComponents\ComponentContext;
 use ReflectionFunction;
 use RuntimeException;
 
@@ -304,7 +305,7 @@ final class CoreServiceProvider extends ServiceProvider
     private function registerLivewireComponents(): void
     {
         Livewire::addPersistentMiddleware([License::class]);
-        Livewire::listen('dehydrate', static function (mixed $component, \Livewire\Mechanisms\HandleComponents\ComponentContext $context): void {
+        Livewire::listen('dehydrate', static function (mixed $component, ComponentContext $context): void {
             $context->addMemo('tenant_context', tenant()?->getKey());
         });
         Livewire::listen('snapshot-verified', static function (array $snapshot): void {

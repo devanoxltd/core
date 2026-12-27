@@ -7,6 +7,7 @@ namespace Devanox\Core\Support;
 use Devanox\Core\Contracts\Models\Domain as DomainContract;
 use Devanox\Core\Contracts\Models\Tenant as TenantContract;
 use Devanox\Core\Enums\Domain\Status as DomainStatus;
+use Devanox\Core\Enums\Domain\Type;
 use Devanox\Core\Enums\Tenant\Status;
 use Devanox\Core\Exceptions\TenantContextException;
 use Devanox\Core\Helpers\Configuration;
@@ -134,7 +135,7 @@ final class Tenancy
             return null;
         }
 
-        $type = $this->isAppSubdomain($domain) ? \Devanox\Core\Enums\Domain\Type::Subdomain : \Devanox\Core\Enums\Domain\Type::Domain;
+        $type = $this->isAppSubdomain($domain) ? Type::Subdomain : Type::Domain;
         $domain = $this->tenantDomain($domain);
 
         /** @var class-string<Model&TenantContract> $tenantClass */
@@ -399,7 +400,7 @@ final class Tenancy
         $centralConfig = $this->centralConfig;
 
         try {
-            if ($tenant === null) {
+            if (! $tenant instanceof TenantContract) {
                 $this->unsetTenant();
             } else {
                 $this->setTenant($tenant);
@@ -409,8 +410,8 @@ final class Tenancy
                 return $callback($tenant);
             }
 
-            $auth = app(AuthManager::class);
-            $sessions = app(SessionManager::class);
+            $auth = resolve(AuthManager::class);
+            $sessions = resolve(SessionManager::class);
             $store = resolve(SessionContract::class);
             $request = request();
             $previousSession = $request->hasSession() ? $request->session() : null;

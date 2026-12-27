@@ -79,9 +79,7 @@ it('surfaces database creation and module migration errors for queue retries', f
     $tenant = new Tenant;
     $tenant->id = 7;
     Artisan::command('tenant:create-database {id}', fn (): int => 1);
-    Artisan::command('tenant {artisanCommand} {--tenant=}', function (): int {
-        return $this->argument('artisanCommand') === 'module:migrate --force' ? 1 : 0;
-    });
+    Artisan::command('tenant {artisanCommand} {--tenant=}', fn (): int => $this->argument('artisanCommand') === 'module:migrate --force' ? 1 : 0);
 
     expect(fn () => (new Created)->handle(new TenantCreatedEvent($tenant)))->toThrow(RuntimeException::class)
         ->and(fn () => (new DatabaseCreated)->handle(new TenantDatabaseCreatedEvent($tenant)))->toThrow(RuntimeException::class);

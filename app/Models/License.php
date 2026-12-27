@@ -17,6 +17,8 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Cache;
 
+use function Devanox\Core\Helpers\tenancy;
+
 /**
  * @property int $id
  * @property int $revision
@@ -252,7 +254,7 @@ final class License extends Model
             $expectedModule = is_string($moduleId) || is_int($moduleId) ? (string) $moduleId : null;
         }
 
-        $appUrl = \Devanox\Core\Helpers\tenancy()->centralUrl();
+        $appUrl = tenancy()->centralUrl();
         $parsedHost = is_string($appUrl) ? parse_url($appUrl, PHP_URL_HOST) : null;
         $expectedDomain = is_string($parsedHost) && $parsedHost !== '' ? $parsedHost : null;
 

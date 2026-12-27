@@ -2,6 +2,8 @@
 
 declare(strict_types=1);
 
+use Devanox\Core\Events\Tenant\Created;
+use Devanox\Core\Exceptions\TenantContextException;
 use Devanox\Core\Models\Domain;
 use Devanox\Core\Models\Tenant;
 use Devanox\Core\Support\Secret;
@@ -10,10 +12,11 @@ use Illuminate\Contracts\Session\Session;
 use Illuminate\Database\QueryException;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Config;
+use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Log;
 
 beforeEach(function (): void {
-    Illuminate\Support\Facades\Event::fake([Devanox\Core\Events\Tenant\Created::class]);
+    Event::fake([Created::class]);
     Tenant::query()->forceDelete();
 
     $this->tenant = Tenant::query()->forceCreate([
@@ -364,6 +367,7 @@ it('restores central settings across nested tenant switches and exceptions', fun
     $other->id = 2;
     $other->config = collect(['database' => ['driver' => 'sqlite', 'database' => ':memory:']]);
     $other->setRelation('domains', $this->tenant->domains);
+
     request()->setLaravelSession(resolve(Session::class));
     session(['scope' => 'central']);
 
@@ -383,9 +387,10 @@ it('restores central settings across nested tenant switches and exceptions', fun
 
                 throw new LogicException('failed job');
             });
-        } catch (LogicException $exception) {
-            expect($exception->getMessage())->toBe('failed job');
+        } catch (LogicException $logicException) {
+            expect($logicException->getMessage())->toBe('failed job');
         }
+
         expect(request()->session()->get('scope'))->toBe('first')
             ->and(config('custom_key'))->toBe('custom_value')
             ->and(config('session.cookie'))->toBe($cookie)
@@ -412,7 +417,7 @@ it('rolls back a context switch when the tenant password cannot be decrypted', f
         'driver' => 'sqlite', 'database' => ':memory:', 'password' => Secret::PREFIX . 'corrupt',
     ]]);
     $tenancy = new Tenancy;
-    expect(fn () => $tenancy->setTenant($this->tenant))->toThrow(Devanox\Core\Exceptions\TenantContextException::class)
+    expect(fn (): string => $tenancy->setTenant($this->tenant))->toThrow(TenantContextException::class)
         ->and($tenancy->tenant)->toBeNull()
         ->and(config('database.default'))->toBe('sqlite')
         ->and(config('database.connections.mysql_tenant_1'))->toBeNull();
