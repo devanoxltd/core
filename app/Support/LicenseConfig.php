@@ -121,6 +121,7 @@ final class LicenseConfig
             })) {
                 return false;
             }
+
             $pins = [$nextKey];
         }
 

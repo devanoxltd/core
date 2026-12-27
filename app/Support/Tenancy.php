@@ -275,6 +275,7 @@ final class Tenancy
         if (config('session.driver') === 'database') {
             $config['session']['connection'] = 'mysql_tenant_' . $tenantId;
         }
+
         $config['permission']['cache']['key'] = 'tenant.' . $tenantId . '.permission.cache';
         $tenantConnectionName = 'mysql_tenant_' . $tenantId;
         $tenantDefaultConnectionName = 'database_tenant_' . $tenantId;
@@ -297,6 +298,7 @@ final class Tenancy
         if (isset($tenantDbConfigs['url']) || isset($tenantDbConfigs['read']) || isset($tenantDbConfigs['write'])) {
             throw new TenantContextException(__('core::tenancy.exceptions.context_initialization_failed'));
         }
+
         $config['database']['connections'][$tenantConnectionName] = array_merge($mysqlConnection, $tenantDbConfigs);
 
         $config['cache']['stores'][$tenantDefaultConnectionName] = $cacheDatabase;
@@ -447,7 +449,7 @@ final class Tenancy
     /** @param array<string, mixed> $snapshot */
     private function restoreConfig(array $snapshot): void
     {
-        foreach (array_diff_key(config()->all(), $snapshot) as $key => $_) {
+        foreach (array_keys(array_diff_key(config()->all(), $snapshot)) as $key) {
             config()->offsetUnset($key);
         }
 

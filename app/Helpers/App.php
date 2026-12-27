@@ -227,8 +227,13 @@ final class App
 
     /** @return array<string, mixed>|null */
     public static function verifyIssuerToken(
-        string $token, string $id, string $key, string $authorization,
-        ?string $product, ?string $module, ?string $domain,
+        string $token,
+        string $id,
+        string $key,
+        string $authorization,
+        ?string $product,
+        ?string $module,
+        ?string $domain,
     ): ?array {
         if (! LicenseConfig::authorizesIssuer($id, $key, $authorization)) {
             return null;
