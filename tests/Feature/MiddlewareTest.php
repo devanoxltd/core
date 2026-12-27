@@ -2,9 +2,11 @@
 
 declare(strict_types=1);
 
+use Devanox\Core\Events\Tenant\Created as TenantCreated;
 use Devanox\Core\Http\Middleware\InstallApp;
 use Devanox\Core\Http\Middleware\License as LicenseMiddleware;
 use Devanox\Core\Models\License;
+use Devanox\Core\Models\Tenant;
 use Devanox\Core\Providers\CoreServiceProvider;
 use Devanox\Core\Support\LicenseConfig;
 use Devanox\Core\Support\Module;
@@ -17,6 +19,7 @@ use Illuminate\Mail\SendQueuedMailable;
 use Illuminate\Notifications\SendQueuedNotifications;
 use Illuminate\Queue\CallQueuedClosure;
 use Illuminate\Queue\Events\JobProcessing;
+use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
@@ -25,6 +28,10 @@ use Livewire\Livewire;
 use Livewire\Mechanisms\HandleRequests\EndpointResolver;
 use Symfony\Component\Console\Input\ArrayInput;
 use Symfony\Component\Console\Output\NullOutput;
+use Symfony\Component\HttpFoundation\Response as SymfonyResponse;
+use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
+
+use function Devanox\Core\Helpers\tenancy;
 
 function withNonTestingEnvironment(callable $callback): void
 {
@@ -261,7 +268,7 @@ it('checks the module independently of the application on each request', functio
 
     withNonTestingEnvironment(function () use ($license): void {
         $request = Request::create('/reports');
-        $handle = fn (): Symfony\Component\HttpFoundation\Response => (new LicenseMiddleware)->handle($request, fn (): Response => new Response('OK'), 'Reports');
+        $handle = fn (): SymfonyResponse => (new LicenseMiddleware)->handle($request, fn (): Response => new Response('OK'), 'Reports');
         expect($handle()->getStatusCode())->toBe(200);
         $license->update(['status' => 'invalid']);
         expect($handle()->getStatusCode())->toBe(403);
@@ -476,4 +483,44 @@ it('rejects work dispatched for another tenant before handling the job', functio
     $job->shouldReceive('payload')->andReturn(['tenant_context' => '42']);
     $job->shouldNotReceive('resolveQueuedJobClass');
     expect(fn () => event(new JobProcessing('database', $job)))->toThrow(RuntimeException::class, __('core::tenancy.exceptions.context_mismatch'));
+});
+
+it('allows only requests matching the active tenant host when tenancy current is set', function (): void {
+    Event::fake([TenantCreated::class]);
+    $tenant = Tenant::query()->forceCreate([
+        'id' => 10,
+        'user_id' => 1,
+        'name' => 'Tenant 10',
+        'email' => 'tenant10@example.com',
+        'status' => 'active',
+        'config' => ['database' => ['driver' => 'sqlite', 'database' => ':memory:']],
+    ]);
+    $tenant->domains()->create([
+        'domain' => 't10',
+        'status' => 'active',
+    ]);
+
+    config([
+        'tenancy.enabled' => true,
+        'tenancy.central_domains' => ['example.test'],
+        'tenancy.current' => 10,
+    ]);
+
+    $tenancy = tenancy();
+    $originalTenant = $tenancy->tenant;
+    $tenancy->tenant = $tenant;
+
+    try {
+        $middleware = new InstallApp;
+        $next = static fn (): Response => new Response('OK');
+
+        expect($middleware->handle(Request::create('https://t10.example.test/dashboard'), $next)->getContent())
+            ->toBe('OK');
+
+        expect(fn (): SymfonyResponse => $middleware->handle(Request::create('https://other.example.test/dashboard'), $next))
+            ->toThrow(NotFoundHttpException::class);
+    } finally {
+        $tenancy->tenant = $originalTenant;
+        config(['tenancy.current' => null]);
+    }
 });

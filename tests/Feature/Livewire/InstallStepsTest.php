@@ -152,6 +152,38 @@ it('assigns admin role if method exists', function (): void {
         ->assertSet('isCreated', true);
 });
 
+#[Table(name: 'users')]
+#[Unguarded]
+final class MockUserWithSyncRoles extends User
+{
+    use HasFactory;
+
+    /** @var list<string> */
+    public static array $syncedRoles = [];
+
+    /** @param list<string> $roles */
+    public function syncRoles(array $roles): void
+    {
+        self::$syncedRoles = $roles;
+    }
+}
+
+it('syncs admin role when creating a new user on a model supporting syncRoles', function (): void {
+    MockUserWithSyncRoles::$syncedRoles = [];
+    Config::set('auth.providers.users.model', MockUserWithSyncRoles::class);
+
+    InstallerInfo::setStatus(InstallerInfo::MIGRATED);
+    Livewire::test('core::admin-account')
+        ->set('userAccount.username', 'admin3')
+        ->set('userAccount.email', 'test3@example.com')
+        ->set('userAccount.password', 'password')
+        ->set('userAccount.passwordConfirmation', 'password')
+        ->call('submit')
+        ->assertSet('isCreated', true);
+
+    expect(MockUserWithSyncRoles::$syncedRoles)->toBe(['admin']);
+});
+
 it('does not allow unconfigured permission paths or injected database options', function (): void {
     Livewire::test('core::permissions')->call('fixPermissions', '../')->assertForbidden();
     InstallerInfo::setStatus(InstallerInfo::PERMISSIONS_PASSED);

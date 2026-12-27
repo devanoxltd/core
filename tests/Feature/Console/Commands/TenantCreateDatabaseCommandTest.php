@@ -193,3 +193,28 @@ it('creates database and user with null password', function (): void {
 
     DB::clearResolvedInstance('db');
 });
+
+it('dispatches DatabaseCreated and skips creation when tenant already has a database configured', function (): void {
+    Event::fake([DatabaseCreated::class]);
+    $this->tenant->forceFill([
+        'config' => [
+            'database' => [
+                'database' => 'existing_tenant_db',
+            ],
+        ],
+    ])->save();
+
+    $db = Mockery::mock(DB::getFacadeRoot())->makePartial();
+    $db->shouldNotReceive('statement');
+    DB::swap($db);
+
+    $status = Artisan::call('tenant:create-database', [
+        'id' => $this->tenant->getKey(),
+    ]);
+
+    expect($status)->toBe(0);
+
+    Event::assertDispatched(DatabaseCreated::class, fn (DatabaseCreated $event): bool => $event->tenant->is($this->tenant));
+
+    DB::clearResolvedInstance('db');
+});

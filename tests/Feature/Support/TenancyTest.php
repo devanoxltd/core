@@ -422,3 +422,49 @@ it('rolls back a context switch when the tenant password cannot be decrypted', f
         ->and(config('database.default'))->toBe('sqlite')
         ->and(config('database.connections.mysql_tenant_1'))->toBeNull();
 });
+
+it('sets tenant session connection, strips central unix socket when host is set, and configures array cache store', function (): void {
+    config([
+        'session.driver' => 'database',
+        'database.connections.mysql.unix_socket' => '/tmp/mysql.sock',
+    ]);
+
+    $this->tenant->config = collect([
+        'database' => [
+            'driver' => 'sqlite',
+            'database' => ':memory:',
+            'host' => '127.0.0.1',
+        ],
+        'cache' => [
+            'default' => 'array',
+        ],
+    ]);
+    $this->tenant->save();
+
+    (new Tenancy)->setTenant($this->tenant->fresh());
+
+    expect(config('session.connection'))->toBe('mysql_tenant_1')
+        ->and(array_key_exists('unix_socket', config('database.connections.mysql_tenant_1')))->toBeFalse()
+        ->and(config('cache.stores.database_tenant_1'))->toBe(['driver' => 'array']);
+});
+
+it('rolls back a context switch when tenant database config defines forbidden routing keys', function (array $override): void {
+    $this->tenant->config = collect([
+        'database' => [
+            'driver' => 'sqlite',
+            'database' => ':memory:',
+            ...$override,
+        ],
+    ]);
+
+    $tenancy = new Tenancy;
+
+    expect(fn (): string => $tenancy->setTenant($this->tenant))->toThrow(TenantContextException::class)
+        ->and($tenancy->tenant)->toBeNull()
+        ->and(config('database.default'))->toBe('sqlite')
+        ->and(config('database.connections.mysql_tenant_1'))->toBeNull();
+})->with([
+    'url' => [['url' => 'mysql://example.test/db']],
+    'read' => [['read' => ['host' => '127.0.0.2']]],
+    'write' => [['write' => ['host' => '127.0.0.3']]],
+]);
