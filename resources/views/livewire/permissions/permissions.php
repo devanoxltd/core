@@ -46,13 +46,13 @@ new class extends Component
 
     public function fixPermissions(string $folder): void
     {
-        if (PHP_OS_FAMILY === 'Windows') {
-            return;
-        }
-
         $path = base_path($folder);
         $required = config('core.permissions', [])[$folder] ?? null;
         abort_unless((is_string($required) || is_int($required)) && preg_match('/^[0-7]{3,4}$/D', (string) $required) && ! is_link($path), 403);
+
+        if (PHP_OS_FAMILY === 'Windows') {
+            return;
+        }
 
         if (file_exists($path)) {
             chmod($path, octdec((string) $required));
