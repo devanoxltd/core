@@ -470,3 +470,10 @@ it('preserves non-module queued closures', function (): void {
         expect(config('test.queue_ran'))->toBeTrue();
     });
 });
+
+it('rejects work dispatched for another tenant before handling the job', function (): void {
+    $job = Mockery::mock(Job::class);
+    $job->shouldReceive('payload')->andReturn(['tenant_context' => '42']);
+    $job->shouldNotReceive('resolveQueuedJobClass');
+    expect(fn () => event(new JobProcessing('database', $job)))->toThrow(RuntimeException::class, __('core::tenancy.exceptions.context_mismatch'));
+});

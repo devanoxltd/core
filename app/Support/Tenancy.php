@@ -12,25 +12,42 @@ use Devanox\Core\Exceptions\TenantContextException;
 use Devanox\Core\Helpers\Configuration;
 use Devanox\Core\Models\Tenant;
 use Exception;
+use Illuminate\Auth\AuthManager;
+use Illuminate\Contracts\Session\Session as SessionContract;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\QueryException;
+use Illuminate\Session\SessionManager;
+use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Session;
 use Illuminate\Support\Str;
 use RuntimeException;
 
 final class Tenancy
 {
+    public const string CONTEXT_CHANGED = 'core.tenancy.context-changed';
+
     public ?TenantContract $tenant;
+
+    /** @var array<string, mixed>|null */
+    private ?array $centralConfig = null;
 
     public function __construct()
     {
         $this->tenant = config('tenancy.enabled', false) === true
             ? $this->getTenantByDomain($this->requestDomain())
             : null;
+    }
+
+    public function centralUrl(): ?string
+    {
+        $url = data_get($this->centralConfig, 'app.url', config('app.url'));
+
+        return is_string($url) ? $url : null;
     }
 
     /**
@@ -72,7 +89,8 @@ final class Tenancy
         $centralDomains = $this->centralDomains();
 
         $matched = collect($centralDomains)
-            ->first(fn (string $domain): bool => Str::endsWith($hostname, $domain));
+            ->sortByDesc(fn (string $domain): int => mb_strlen($domain))
+            ->first(fn (string $domain): bool => $hostname === $domain || str_ends_with($hostname, '.' . $domain));
 
         $appDomain = config('app.domain', 'localhost');
 
@@ -85,11 +103,11 @@ final class Tenancy
             $hostname = $this->requestDomain();
         }
 
-        if ($hostname === $this->appDomain()) {
+        if ($this->isAppDomain($hostname)) {
             return false;
         }
 
-        return Str::endsWith($hostname, $this->centralDomains());
+        return array_any($this->centralDomains(), fn (string $domain): bool => $domain !== '' && str_ends_with($hostname, '.' . $domain));
     }
 
     public function isAppDomain(?string $hostname = null): bool
@@ -103,7 +121,7 @@ final class Tenancy
 
     public function tenantDomain(string $hostname): string
     {
-        return $this->isAppSubdomain($hostname) ? Str::before($hostname, '.' . $this->appDomain()) : $hostname;
+        return $this->isAppSubdomain($hostname) ? Str::beforeLast($hostname, '.' . $this->appDomain($hostname)) : $hostname;
     }
 
     public function getTenantByDomain(string $domain): ?TenantContract
@@ -116,6 +134,7 @@ final class Tenancy
             return null;
         }
 
+        $type = $this->isAppSubdomain($domain) ? \Devanox\Core\Enums\Domain\Type::Subdomain : \Devanox\Core\Enums\Domain\Type::Domain;
         $domain = $this->tenantDomain($domain);
 
         /** @var class-string<Model&TenantContract> $tenantClass */
@@ -125,20 +144,22 @@ final class Tenancy
         $query = $tenantClass::query();
 
         try {
-            /** @var (Model&TenantContract)|null $tenant */
-            $tenant = $query
-                ->whereHas('domains', function (Builder $query) use ($domain): void {
-                    $query->where('domain', $domain)
+            $matches = $query
+                ->whereHas('domains', function (Builder $query) use ($domain, $type): void {
+                    $query->where('domain', $domain)->where('type', $type)
                         ->where('status', DomainStatus::Active);
                 })
                 ->with([
-                    'domains' => function (HasMany $query) use ($domain): void {
-                        $query->where('domain', $domain)
+                    'domains' => function (HasMany $query) use ($domain, $type): void {
+                        $query->where('domain', $domain)->where('type', $type)
                             ->where('status', DomainStatus::Active);
                     },
                 ])
                 ->where('status', Status::Active)
-                ->first();
+                ->limit(2)->get();
+
+            /** @var (Model&TenantContract)|null $tenant */
+            $tenant = $matches->count() === 1 ? $matches->first() : null;
         } catch (QueryException) {
             $tenant = null;
         } catch (Exception $e) {
@@ -157,6 +178,7 @@ final class Tenancy
 
         $originalTenant = $this->tenant;
         $originalConfig = config()->all();
+        $centralConfig = $this->centralConfig;
         $initialized = false;
 
         try {
@@ -170,6 +192,7 @@ final class Tenancy
             $context = resolve(TenantDatabaseContext::class);
             $context->connection($context->activeTenantId($this), $this);
 
+            event(self::CONTEXT_CHANGED);
             $initialized = true;
 
             return $connectionName;
@@ -180,7 +203,8 @@ final class Tenancy
         } finally {
             if (! $initialized) {
                 $this->tenant = $originalTenant;
-                config($originalConfig);
+                $this->centralConfig = $centralConfig;
+                $this->restoreConfig($originalConfig);
             }
         }
     }
@@ -191,20 +215,28 @@ final class Tenancy
             throw new TenantContextException(__('core::tenancy.exceptions.context_unavailable'));
         }
 
-        if (! $this->tenant instanceof TenantContract) {
+        $tenant = $this->tenant;
+
+        if (! $tenant instanceof TenantContract) {
             return null;
         }
 
+        if ($this->centralConfig !== null) {
+            $this->restoreConfig($this->centralConfig);
+        }
+
         /** @var Collection<int, DomainContract&Model> $domains */
-        $domains = $this->tenant->domains;
+        $domains = $tenant->domains;
 
         $config = [
             'app' => [],
+            'session' => [],
+            'permission' => ['cache' => []],
             'database' => ['connections' => []],
             'cache' => ['stores' => []],
             'queue' => ['connections' => []],
             'tenancy' => [
-                'current' => $this->tenant,
+                'current' => $tenant,
                 'database' => [],
             ],
         ];
@@ -217,8 +249,8 @@ final class Tenancy
             $config['app']['url'] = $this->requestDomain();
         }
 
-        /** @var array<string, mixed> $tenantConfigs */
-        $tenantConfigs = collect($this->tenant->config)->toArray();
+        /** @var array<array-key, mixed> $tenantConfigs */
+        $tenantConfigs = collect($tenant->config)->toArray();
 
         /** @var array<string, mixed> $tenantDbConfigs */
         $tenantDbConfigs = $tenantConfigs['database'] ?? [];
@@ -228,14 +260,22 @@ final class Tenancy
         }
 
         if (isset($tenantDbConfigs['password']) && is_string($tenantDbConfigs['password'])) {
-            $tenantDbConfigs['password'] = Secret::decrypt($tenantDbConfigs['password']);
+            $tenantDbConfigs['password'] = Secret::decrypt($tenantDbConfigs['password'])
+                ?? throw new TenantContextException(__('core::tenancy.exceptions.context_initialization_failed'));
         }
 
         // unset database from tenantConfigs to avoid overwriting the database connection settings
         unset($tenantConfigs['database']);
 
-        $tenantKey = $this->tenant->getKey();
-        $tenantId = is_scalar($tenantKey) ? (string) $tenantKey : '';
+        $tenantId = resolve(TenantDatabaseContext::class)->activeTenantId($this);
+
+        $config['session']['cookie'] = config()->string('session.cookie', 'laravel_session') . '_tenant_' . $tenantId;
+        $config['session']['domain'] = null;
+
+        if (config('session.driver') === 'database') {
+            $config['session']['connection'] = 'mysql_tenant_' . $tenantId;
+        }
+        $config['permission']['cache']['key'] = 'tenant.' . $tenantId . '.permission.cache';
         $tenantConnectionName = 'mysql_tenant_' . $tenantId;
         $tenantDefaultConnectionName = 'database_tenant_' . $tenantId;
 
@@ -248,10 +288,24 @@ final class Tenancy
         /** @var array<string, mixed> $queueDatabase */
         $queueDatabase = config('queue.connections.database', []);
 
+        unset($mysqlConnection['url'], $mysqlConnection['read'], $mysqlConnection['write']);
+
+        if (isset($tenantDbConfigs['host'])) {
+            unset($mysqlConnection['unix_socket']);
+        }
+
+        if (isset($tenantDbConfigs['url']) || isset($tenantDbConfigs['read']) || isset($tenantDbConfigs['write'])) {
+            throw new TenantContextException(__('core::tenancy.exceptions.context_initialization_failed'));
+        }
         $config['database']['connections'][$tenantConnectionName] = array_merge($mysqlConnection, $tenantDbConfigs);
 
         $config['cache']['stores'][$tenantDefaultConnectionName] = $cacheDatabase;
         $config['cache']['stores'][$tenantDefaultConnectionName]['connection'] = $tenantConnectionName;
+        $config['cache']['stores'][$tenantDefaultConnectionName]['lock_connection'] = $tenantConnectionName;
+
+        if (data_get($tenantConfigs, 'cache.default') === 'array') {
+            $config['cache']['stores'][$tenantDefaultConnectionName] = ['driver' => 'array'];
+        }
 
         $config['queue']['connections'][$tenantDefaultConnectionName] = $queueDatabase;
         $config['queue']['connections'][$tenantDefaultConnectionName]['connection'] = $tenantConnectionName;
@@ -262,10 +316,15 @@ final class Tenancy
         $config['queue']['default'] = $tenantDefaultConnectionName;
 
         // merge tenant configs into the main config array if any tenant configs are present
-        if (! empty($tenantConfigs)) {
-            $config = array_merge($config, $tenantConfigs);
+        if ($tenantConfigs !== []) {
+            foreach ($tenantConfigs as $key => $value) {
+                if (is_string($key) && ! str_contains($key, '.') && config($key) === null && ! isset($config[$key])) {
+                    $config[$key] = $value;
+                }
+            }
         }
 
+        $this->centralConfig ??= config()->all();
         Configuration::apply($config);
 
         return $tenantConnectionName;
@@ -279,6 +338,7 @@ final class Tenancy
 
         $originalTenant = $this->tenant;
         $originalConfig = config()->all();
+        $centralConfig = $this->centralConfig;
         $initialized = false;
 
         try {
@@ -295,11 +355,13 @@ final class Tenancy
             $context = resolve(TenantDatabaseContext::class);
             $context->connection($context->activeTenantId($this), $this);
 
+            event(self::CONTEXT_CHANGED);
             $initialized = true;
         } finally {
             if (! $initialized) {
                 $this->tenant = $originalTenant;
-                config($originalConfig);
+                $this->centralConfig = $centralConfig;
+                $this->restoreConfig($originalConfig);
             }
         }
     }
@@ -308,49 +370,88 @@ final class Tenancy
     {
         $this->tenant = null;
 
-        $centralConnection = config('tenancy.database.central_connection', config('database.default'));
-
-        /** @var array<string, mixed> $config */
-        $config = [
-            'database' => [
-                'default' => is_string($centralConnection) ? $centralConnection : 'mysql',
-            ],
-            'cache' => [
-                'default' => 'database',
-            ],
-            'queue' => [
-                'default' => 'database',
-            ],
-            'tenancy' => [
-                'current' => null,
-            ],
-        ];
-
-        Configuration::apply($config);
+        if ($this->centralConfig !== null) {
+            $this->restoreConfig($this->centralConfig);
+            $this->centralConfig = null;
+        } else {
+            config(['tenancy.current' => null, 'database.default' => config('tenancy.database.central_connection', config('database.default'))]);
+        }
     }
 
     /**
      * Run a callback under a specific tenant context.
      *
      * @template T
+     * @template TContext of TenantContract|null
      *
-     * @param  callable(TenantContract): T  $callback
+     * @param  TContext  $tenant
+     * @param  callable(TContext): T  $callback
      * @return T
      */
-    public function run(TenantContract $tenant, callable $callback): mixed
+    public function run(?TenantContract $tenant, callable $callback): mixed
     {
         $originalTenant = $this->tenant;
 
         /** @var array<string, mixed> $originalConfig */
         $originalConfig = config()->all();
+        $centralConfig = $this->centralConfig;
 
         try {
-            $this->setTenant($tenant);
+            if ($tenant === null) {
+                $this->unsetTenant();
+            } else {
+                $this->setTenant($tenant);
+            }
 
-            return $callback($tenant);
+            if ($originalTenant?->getKey() === $tenant?->getKey()) {
+                return $callback($tenant);
+            }
+
+            $auth = app(AuthManager::class);
+            $sessions = app(SessionManager::class);
+            $store = resolve(SessionContract::class);
+            $request = request();
+            $previousSession = $request->hasSession() ? $request->session() : null;
+
+            try {
+                $isolated = clone $auth;
+                $isolated->forgetGuards();
+                $isolated->resolveUsersUsing(static fn (?string $guard = null) => $isolated->guard($guard)->user());
+                Auth::swap($isolated);
+                app()->forgetInstance('auth.driver');
+                Session::swap(new SessionManager(app()));
+                app()->forgetInstance('session.store');
+
+                if ($previousSession !== null) {
+                    $request->setLaravelSession(resolve(SessionContract::class));
+                }
+
+                return $callback($tenant);
+            } finally {
+                Auth::swap($auth);
+                app()->forgetInstance('auth.driver');
+                Session::swap($sessions);
+                app()->instance('session.store', $store);
+
+                if ($previousSession !== null) {
+                    $request->setLaravelSession($previousSession);
+                }
+            }
         } finally {
             $this->tenant = $originalTenant;
-            config($originalConfig);
+            $this->centralConfig = $centralConfig;
+            $this->restoreConfig($originalConfig);
         }
+    }
+
+    /** @param array<string, mixed> $snapshot */
+    private function restoreConfig(array $snapshot): void
+    {
+        foreach (array_diff_key(config()->all(), $snapshot) as $key => $_) {
+            config()->offsetUnset($key);
+        }
+
+        config($snapshot);
+        event(self::CONTEXT_CHANGED);
     }
 }

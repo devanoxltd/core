@@ -44,6 +44,12 @@ final class TenantCreateDatabaseCommand extends Command
             return Command::FAILURE;
         }
 
+        if (filled(data_get($tenant->config, 'database.database'))) {
+            event(new DatabaseCreated($tenant));
+
+            return Command::SUCCESS;
+        }
+
         /** @var string $databaseHost */
         $databaseHost = config('database.connections.mysql.host', '127.0.0.1');
 
@@ -100,7 +106,7 @@ final class TenantCreateDatabaseCommand extends Command
                 'port' => $databasePort,
                 'database' => $database,
                 'username' => $databaseUsername,
-                'password' => $databasePassword,
+                'password' => \Devanox\Core\Support\Secret::encrypt($databasePassword),
             ],
         ]);
 

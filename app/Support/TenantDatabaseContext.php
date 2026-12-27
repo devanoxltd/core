@@ -38,20 +38,7 @@ final class TenantDatabaseContext
             });
         }
 
-        $tenancy = tenancy();
-        $originalTenant = $tenancy->tenant;
-        $originalConfig = config()->all();
-
-        try {
-            if ($originalTenant instanceof TenantContract || config('tenancy.current') !== null) {
-                $tenancy->unsetTenant();
-            }
-
-            return $callback();
-        } finally {
-            $tenancy->tenant = $originalTenant;
-            config($originalConfig);
-        }
+        return tenancy()->run(null, $callback);
     }
 
     public function connection(?string $tenantId, ?Tenancy $tenancy = null): Connection

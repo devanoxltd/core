@@ -45,7 +45,7 @@ final class TenantCommand extends Command
             ->with([
                 'domains',
             ])
-            ->when($tenant, fn (Builder $query) => $query->where($tenantKeyName, $tenant));
+            ->when($tenant !== null, fn (Builder $query) => $query->where($tenantKeyName, $tenant));
 
         if ($tenants->count() === 0) {
             $this->error(__('core::tenancy.commands.run.no_tenants'));

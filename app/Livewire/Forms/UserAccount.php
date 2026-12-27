@@ -60,13 +60,14 @@ final class UserAccount extends Form
         $user->fill([
             'name' => $this->username,
             'email' => $this->email,
-            'password' => $this->password,
+            'password' => \Illuminate\Support\Facades\Hash::make($this->password),
             'email_verified_at' => now(),
         ]);
         $user->save();
 
-        // assignRole method exists on User model the we call it
-        if (method_exists($user, 'assignRole')) {
+        if ($user->wasRecentlyCreated && method_exists($user, 'syncRoles')) {
+            $user->syncRoles(['admin']);
+        } elseif (method_exists($user, 'assignRole')) {
             $user->assignRole('admin');
         }
 

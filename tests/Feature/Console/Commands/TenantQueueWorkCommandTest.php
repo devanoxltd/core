@@ -277,6 +277,7 @@ it('processes tenant batches and stores failed jobs in the tenant database', fun
         $status = Artisan::call('tenant:queue-work', [
             'tenant' => $tenantId,
             '--stop-when-empty' => true,
+            '--memory' => 512,
             '--queue' => 'imports',
             '--tries' => 1,
             '--backoff' => 0,

@@ -60,6 +60,7 @@ it('can finish installation', function (): void {
     config(['app.version' => '1.0.0']);
     $this->artisan('config:clear');
 
+    InstallerInfo::setStatus(InstallerInfo::ADMIN_CREATED);
     Livewire::test('core::install')
         ->call('finish')
         ->assertRedirect(route('login'));
@@ -134,4 +135,13 @@ it('rechecks activation when an old license form submits after activation', func
     ]));
     $component->call('activate')->assertRedirect(route('login'));
     Http::assertNothingSent();
+});
+
+it('cannot skip the setup sequence or replay installer actions after completion', function (): void {
+    Livewire::test('core::install')->call('goToStep', 'admin')->assertForbidden();
+    Livewire::test('core::install')->call('finish')->assertForbidden();
+    expect(File::exists(storage_path('installed')))->toBeFalse();
+    $page = Livewire::test('core::install');
+    File::put(storage_path('installed'), '');
+    $page->call('goToStep', 'requirements')->assertNotFound();
 });

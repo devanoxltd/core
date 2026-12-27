@@ -252,7 +252,7 @@ final class License extends Model
             $expectedModule = is_string($moduleId) || is_int($moduleId) ? (string) $moduleId : null;
         }
 
-        $appUrl = config('app.url');
+        $appUrl = \Devanox\Core\Helpers\tenancy()->centralUrl();
         $parsedHost = is_string($appUrl) ? parse_url($appUrl, PHP_URL_HOST) : null;
         $expectedDomain = is_string($parsedHost) && $parsedHost !== '' ? $parsedHost : null;
 

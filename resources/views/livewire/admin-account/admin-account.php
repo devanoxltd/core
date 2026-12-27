@@ -18,6 +18,7 @@ new class extends Component
 
     public function mount(): void
     {
+        abort_unless(in_array(InstallerInfo::getStatus(), [InstallerInfo::MIGRATED, InstallerInfo::ADMIN_CREATING, InstallerInfo::ADMIN_CREATED], true), 403);
         $isAlreadyCreated = InstallerInfo::getStatus() === InstallerInfo::ADMIN_CREATED;
 
         $this->userAccount->username = 'admin';
@@ -46,7 +47,9 @@ new class extends Component
 
     public function submit(): void
     {
+        abort_unless(InstallerInfo::getStatus() === InstallerInfo::ADMIN_CREATING, 403);
         $this->userAccount->save();
+        $this->userAccount->reset('password', 'passwordConfirmation');
         $this->dispatch('stepReady', step: 'admin')->to('core::install');
         $this->isCreated = true;
         InstallerInfo::setStatus(InstallerInfo::ADMIN_CREATED);

@@ -51,7 +51,8 @@ new class extends Component
         }
 
         $path = base_path($folder);
-        $required = config('core.permissions.' . $folder);
+        $required = config('core.permissions', [])[$folder] ?? null;
+        abort_unless((is_string($required) || is_int($required)) && preg_match('/^[0-7]{3,4}$/D', (string) $required) && ! is_link($path), 403);
 
         if (file_exists($path)) {
             chmod($path, octdec((string) $required));
@@ -68,10 +69,14 @@ new class extends Component
             );
 
             foreach ($iterator as $item) {
+                if ($item->isLink()) {
+                    continue;
+                }
+
                 if ($item->isDir()) {
                     chmod($item->getPathname(), octdec((string) $required));
                 } else {
-                    chmod($item->getPathname(), 0644);
+                    chmod($item->getPathname(), fileperms($item->getPathname()) & 0644);
                 }
             }
         }

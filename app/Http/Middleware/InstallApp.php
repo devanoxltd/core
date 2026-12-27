@@ -20,6 +20,20 @@ final class InstallApp
      */
     public function handle(Request $request, Closure $next): Response
     {
+        if ($request->is('install')) {
+            abort_unless(! isAppInstalled() && License::isCentral($request), 404);
+        }
+
+        if (config('tenancy.enabled') === true) {
+            $tenancy = \Devanox\Core\Helpers\tenancy();
+
+            if ($tenancy->tenant === null) {
+                abort_unless($tenancy->isAppDomain($request->getHost()), 404);
+            } elseif (config('tenancy.current') !== null) {
+                abort_unless($tenancy->getTenantByDomain($request->getHost())?->getKey() === $tenancy->tenant->getKey(), 404);
+            }
+        }
+
         if (app()->runningUnitTests() || isAppInstalled() || $this->inAllowedRoutes($request)) {
             return $next($request);
         }

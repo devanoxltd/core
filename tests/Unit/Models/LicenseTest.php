@@ -350,3 +350,37 @@ it('does not repeat a routine check after a late success or a deadline-capped re
     $this->travel(1)->second();
     expect($record->needsRefresh())->toBeTrue();
 });
+
+it('checks the installation certificate against the central URL while a tenant is active', function (): void {
+    $license = new License(signedAttributes(['key' => 'installation', 'status' => 'valid', 'purchase_at' => now(), 'last_checked_at' => now(), 'is_module' => false]));
+    $tenant = new Devanox\Core\Models\Tenant;
+    $tenant->id = 7;
+    $tenant->config = ['database' => ['driver' => 'sqlite', 'database' => ':memory:']];
+    $tenant->setRelation('domains', new Illuminate\Database\Eloquent\Collection);
+    \Devanox\Core\Helpers\tenancy()->run($tenant, function () use ($license): void {
+        expect($license->isValid())->toBeTrue();
+    });
+});
+
+it('upgrades existing licenses without losing their scope or inventing certificate claims', function (): void {
+    $connection = (new License)->getConnection();
+    expect($connection->getDriverName())->toBe('sqlite')->and($connection->getDatabaseName())->toBe(':memory:');
+    $schema = $connection->getSchemaBuilder();
+    $schema->drop('licenses');
+    $schema->create('licenses', static function (Illuminate\Database\Schema\Blueprint $table): void {
+        $table->id();
+        $table->string('key');
+        $table->boolean('is_module');
+        $table->string('module_name')->nullable();
+    });
+    $connection->table('licenses')->insert(['key' => 'legacy', 'is_module' => true, 'module_name' => 'Reports']);
+    $migration = require dirname(__DIR__, 3) . '/database/migrations/2026_12_26_155233_add_verification_state_to_licenses_table.php';
+    $migration->up();
+    $migration->up();
+    $record = $connection->table('licenses')->first();
+    expect($record->key)->toBe('legacy')->and($record->license_scope)->toBe('reports')
+        ->and($record->revision)->toBe(0)->and($record->activation_id)->toBeNull()
+        ->and($record->license_uuid)->toBeNull()->and($record->refresh_failures)->toBe(0);
+    expect(fn () => $connection->table('licenses')->insert(['key' => 'other', 'is_module' => true, 'module_name' => 'reports']))
+        ->toThrow(UniqueConstraintViolationException::class);
+});

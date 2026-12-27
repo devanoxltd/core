@@ -26,11 +26,19 @@ new class extends Component
 
     public function mount(): void
     {
-        InstallerInfo::create([
-            'version' => config('app.version'),
-        ]);
+        abort_if(\Devanox\Core\Helpers\isAppInstalled(), 404);
 
-        InstallerInfo::setStatus(InstallerInfo::NOT_STARTED);
+        if (! File::exists(InstallerInfo::filePath())) {
+            InstallerInfo::create(['version' => config('app.version')]);
+            InstallerInfo::setStatus(InstallerInfo::NOT_STARTED);
+        }
+
+        $this->activeStep = match (InstallerInfo::getStatus()) {
+            InstallerInfo::DB_CONFIGURED, InstallerInfo::MIGRATING => 'migrations',
+            InstallerInfo::MIGRATED, InstallerInfo::ADMIN_CREATING => 'admin',
+            InstallerInfo::ADMIN_CREATED, InstallerInfo::FINALIZING, InstallerInfo::COMPLETED => 'finish',
+            default => 'home',
+        };
 
         $this->steps = [
             'home' => __('core::install.steps.home.title'),
@@ -42,7 +50,7 @@ new class extends Component
             'finish' => __('core::install.steps.finish.title'),
         ];
 
-        $this->nextStep = $this->availableNextStep($this->activeStep);
+        $this->nextStep = $this->activeStep === 'home' ? 'requirements' : null;
     }
 
     public function setNextStep(string $step): void
@@ -57,6 +65,16 @@ new class extends Component
 
     public function goToStep(string $step): void
     {
+        $required = match ($step) {
+            'requirements' => [InstallerInfo::NOT_STARTED, InstallerInfo::REQUIREMENTS_CHECKING, InstallerInfo::REQUIREMENTS_PASSED, InstallerInfo::PERMISSIONS_CHECKING, InstallerInfo::PERMISSIONS_PASSED, InstallerInfo::DB_CONFIGURING],
+            'permissions' => [InstallerInfo::REQUIREMENTS_PASSED, InstallerInfo::PERMISSIONS_CHECKING, InstallerInfo::PERMISSIONS_PASSED, InstallerInfo::DB_CONFIGURING],
+            'database' => [InstallerInfo::PERMISSIONS_PASSED, InstallerInfo::DB_CONFIGURING],
+            'migrations' => [InstallerInfo::DB_CONFIGURED],
+            'admin' => [InstallerInfo::MIGRATED],
+            'finish' => [InstallerInfo::ADMIN_CREATED],
+            default => [],
+        };
+        abort_unless($step === $this->availableNextStep($this->activeStep) && in_array(InstallerInfo::getStatus(), $required, true), 403);
         $this->activeStep = $step;
         $this->nextStep = null;
     }
@@ -75,6 +93,7 @@ new class extends Component
 
     public function finish(): void
     {
+        abort_unless($this->activeStep === 'finish' && in_array(InstallerInfo::getStatus(), [InstallerInfo::ADMIN_CREATED, InstallerInfo::FINALIZING, InstallerInfo::COMPLETED], true), 403);
         InstallerInfo::setStatus(InstallerInfo::FINALIZING);
 
         EnvEditor::insertMultiple([
@@ -84,7 +103,7 @@ new class extends Component
         ]);
 
         InstallerInfo::setStatus(InstallerInfo::COMPLETED);
-        File::put(storage_path('installed'), '');
+        abort_if(File::put(storage_path('installed'), '') === false, 500);
 
         $this->redirectRoute('login', navigate: true);
     }

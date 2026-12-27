@@ -26,18 +26,31 @@ new class extends Component
         $this->form->port = config('database.connections.mysql.port');
         $this->form->database = config('database.connections.mysql.database');
         $this->form->dbUsername = config('database.connections.mysql.username');
-        $this->form->dbPassword = config('database.connections.mysql.password');
+        $this->form->dbPassword = '';
     }
 
     public function submit(): void
     {
-        $this->validate();
-        $this->checkDbConnection();
+        abort_unless(in_array(InstallerInfo::getStatus(), [InstallerInfo::PERMISSIONS_PASSED, InstallerInfo::DB_CONFIGURING, InstallerInfo::DB_CONFIGURED], true), 403);
+
+        try {
+            $this->validate();
+            $this->checkDbConnection();
+        } finally {
+            $this->form->dbPassword = '';
+        }
     }
 
-    public function checkDbConnection(): void
+    public function edit(): void
+    {
+        $this->isConfigured = false;
+        $this->dispatch('unsetNextStep')->to('core::install');
+    }
+
+    private function checkDbConnection(): void
     {
         $config = config('database.connections.mysql');
+        unset($config['url'], $config['read'], $config['write'], $config['unix_socket']);
         $config['host'] = $this->form->host;
         $config['port'] = $this->form->port;
         $config['database'] = $this->form->database;
@@ -50,8 +63,8 @@ new class extends Component
 
         try {
             $connection = DB::connection('mysql')->getPdo();
-        } catch (Exception $exception) {
-            $this->toast(__('core::install.steps.database.connection.title'), __('core::install.steps.database.connection.error_message', ['message' => $exception->getMessage()]), 'error');
+        } catch (Exception) {
+            $this->toast(__('core::install.steps.database.connection.title'), __('core::install.steps.database.connection.error'), 'error');
 
             return;
         }
@@ -67,7 +80,7 @@ new class extends Component
         $this->updateEnv();
     }
 
-    public function updateEnv(): void
+    private function updateEnv(): void
     {
         EnvEditor::insertMultiple([
             'DB_CONNECTION' => 'mysql',
@@ -83,11 +96,5 @@ new class extends Component
         $this->dispatch('stepReady', step: 'database')->to('core::install');
         $this->isConfigured = true;
         InstallerInfo::setStatus(InstallerInfo::DB_CONFIGURED);
-    }
-
-    public function edit(): void
-    {
-        $this->isConfigured = false;
-        $this->dispatch('unsetNextStep')->to('core::install');
     }
 };

@@ -6,12 +6,14 @@ use Devanox\Core\Models\Domain;
 use Devanox\Core\Models\Tenant;
 use Devanox\Core\Support\Secret;
 use Devanox\Core\Support\Tenancy;
+use Illuminate\Contracts\Session\Session;
 use Illuminate\Database\QueryException;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Config;
 use Illuminate\Support\Facades\Log;
 
 beforeEach(function (): void {
+    Illuminate\Support\Facades\Event::fake([Devanox\Core\Events\Tenant\Created::class]);
     Tenant::query()->forceDelete();
 
     $this->tenant = Tenant::query()->forceCreate([
@@ -240,7 +242,7 @@ it('unsets tenant and resets configuration', function (): void {
 
     expect($tenancy->tenant)->toBeNull()
         ->and(config('database.default'))->toBe('sqlite')
-        ->and(config('cache.default'))->toBe('database')
+        ->and(config('cache.default'))->toBe('array')
         ->and(config('tenancy.current'))->toBeNull();
 });
 
@@ -343,4 +345,75 @@ it('decrypts the tenant database password when building the connection', functio
     (new Tenancy)->setTenant($this->tenant->fresh());
 
     expect(config('database.connections.mysql_tenant_1.password'))->toBe('s3cret');
+});
+
+it('uses the longest complete central suffix and never resolves a lookalike as a subdomain', function (): void {
+    config(['tenancy.central_domains' => ['example.test', 'app.example.test']]);
+    $tenancy = new Tenancy;
+
+    expect($tenancy->tenantDomain('t1.app.example.test'))->toBe('t1')
+        ->and($tenancy->tenantDomain('badexample.test'))->toBe('badexample.test')
+        ->and($tenancy->isAppSubdomain('badexample.test'))->toBeFalse()
+        ->and($tenancy->isAppSubdomain('app.example.test'))->toBeFalse();
+});
+
+it('restores central settings across nested tenant switches and exceptions', function (): void {
+    $tenancy = resolve(Tenancy::class);
+    config(['queue.default' => 'sync', 'session.cookie' => 'central_session', 'app.url' => 'https://central.test']);
+    $other = $this->tenant->replicate();
+    $other->id = 2;
+    $other->config = collect(['database' => ['driver' => 'sqlite', 'database' => ':memory:']]);
+    $other->setRelation('domains', $this->tenant->domains);
+    request()->setLaravelSession(resolve(Session::class));
+    session(['scope' => 'central']);
+
+    $tenancy->run($this->tenant, function () use ($tenancy, $other): void {
+        expect(request()->session()->has('scope'))->toBeFalse();
+        session(['scope' => 'first']);
+
+        $cookie = config('session.cookie');
+        expect($cookie)->not->toBe('central_session');
+
+        try {
+            $tenancy->run($other, function () use ($cookie): void {
+                expect(request()->session()->has('scope'))->toBeFalse()
+                    ->and(config('custom_key'))->toBeNull()
+                    ->and(config('session.cookie'))->not->toBe($cookie)
+                    ->and(config('database.default'))->toBe('mysql_tenant_2');
+
+                throw new LogicException('failed job');
+            });
+        } catch (LogicException $exception) {
+            expect($exception->getMessage())->toBe('failed job');
+        }
+        expect(request()->session()->get('scope'))->toBe('first')
+            ->and(config('custom_key'))->toBe('custom_value')
+            ->and(config('session.cookie'))->toBe($cookie)
+            ->and(config('database.default'))->toBe('mysql_tenant_1');
+    });
+    expect(request()->session()->get('scope'))->toBe('central')
+        ->and(config('custom_key'))->toBeNull()
+        ->and(config('queue.default'))->toBe('sync')
+        ->and(config('app.url'))->toBe('https://central.test')
+        ->and(config('session.cookie'))->toBe('central_session');
+});
+
+it('does not treat a bare tenant label as a custom domain or an inactive tenant as routable', function (): void {
+    config(['tenancy.central_domains' => ['example.test']]);
+    $tenancy = new Tenancy;
+    expect($tenancy->getTenantByDomain('t1'))->toBeNull()
+        ->and($tenancy->getTenantByDomain('t1.example.test')?->getKey())->toBe(1);
+    $this->tenant->update(['status' => 'suspended']);
+    expect($tenancy->getTenantByDomain('t1.example.test'))->toBeNull();
+});
+
+it('rolls back a context switch when the tenant password cannot be decrypted', function (): void {
+    $this->tenant->config = collect(['database' => [
+        'driver' => 'sqlite', 'database' => ':memory:', 'password' => Secret::PREFIX . 'corrupt',
+    ]]);
+    $tenancy = new Tenancy;
+    expect(fn () => $tenancy->setTenant($this->tenant))->toThrow(Devanox\Core\Exceptions\TenantContextException::class)
+        ->and($tenancy->tenant)->toBeNull()
+        ->and(config('database.default'))->toBe('sqlite')
+        ->and(config('database.connections.mysql_tenant_1'))->toBeNull();
 });

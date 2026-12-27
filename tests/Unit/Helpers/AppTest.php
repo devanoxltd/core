@@ -425,3 +425,53 @@ it('rejects certificates without a key id before signature selection', function 
     [, $payload, $signature] = explode('.', signedTestCertificate('incomplete'));
     expect(App::verifyOfflineToken("{$header}.{$payload}.{$signature}"))->toBeNull();
 });
+
+it('requires both the exact issuer handover and possession of its key without changing client trust', function (): void {
+    $token = signedTestCertificate('original');
+    $pair = sodium_crypto_sign_keypair();
+    $key = base64_encode(sodium_crypto_sign_publickey($pair));
+    $proof = base64_encode(sodium_crypto_sign_detached(
+        LicenseConfig::issuerAuthorizationMessage('prepared', $key),
+        sodium_crypto_sign_secretkey(resolve('test.license.pair')),
+    ));
+    $issuer = new class($pair, $key, $proof)
+    {
+        public function __construct(public string $pair, public string $key, public string $proof) {}
+
+        public function signIssuerChallenge(string $challenge): string
+        {
+            return sodium_crypto_sign_detached('core-issuer:' . $challenge, sodium_crypto_sign_secretkey($this->pair));
+        }
+
+        /** @return array{key_id:string,public_key:string,authorization:string} */
+        public function issuerAuthorization(): array
+        {
+            return ['key_id' => 'prepared', 'public_key' => $this->key, 'authorization' => $this->proof];
+        }
+    };
+    app()->instance('Modules\License\App\Services\OfflineTokenSigner', $issuer);
+
+    expect(LicenseConfig::isIssuerFor(null))->toBeTrue()
+        ->and(LicenseConfig::isIssuerFor('Reports'))->toBeFalse()
+        ->and(LicenseConfig::trustsSigner('prepared', $key))->toBeFalse()
+        ->and(LicenseConfig::authorizesIssuer('substituted', $key, $proof))->toBeFalse()
+        ->and(LicenseConfig::authorizesIssuer('prepared', $key, 'invalid'))->toBeFalse()
+        ->and(App::verifyIssuerToken($token, 'prepared', $key, $proof, null, null, null))->toBeNull()
+        ->and(App::verifyIssuerToken($token, 'prepared', $key, '', null, null, null))->toBeNull()
+        ->and(App::verifyOfflineToken($token))->toBeArray();
+    $next = base64_encode(sodium_crypto_sign_publickey(sodium_crypto_sign_keypair()));
+    $signature = base64_encode(sodium_crypto_sign_detached(
+        LicenseConfig::issuerAuthorizationMessage('second', $next),
+        sodium_crypto_sign_secretkey($pair),
+    ));
+    $chain = LicenseConfig::issuerAuthorization('prepared', $key, $proof, $signature);
+    expect(LicenseConfig::authorizesIssuer('second', $next, $chain))->toBeTrue()
+        ->and(LicenseConfig::authorizesIssuer('second', $next, $signature))->toBeFalse()
+        ->and(LicenseConfig::authorizesIssuer('second', $next, str_replace('prepared', 'other', $chain)))->toBeFalse()
+        ->and(LicenseConfig::authorizesIssuer('second', $next, $chain . ':extra'))->toBeFalse()
+        ->and(LicenseConfig::authorizesIssuer('second', $key, $chain))->toBeFalse()
+        ->and(LicenseConfig::trustsSigner('second', $next))->toBeFalse();
+
+    $issuer->pair = sodium_crypto_sign_keypair();
+    expect(LicenseConfig::isIssuerFor(null))->toBeFalse();
+});

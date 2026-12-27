@@ -63,9 +63,12 @@ it('checks permissions and allows fix', function (): void {
 })->skipOnWindows();
 
 it('can configure database', function (): void {
+    InstallerInfo::setStatus(InstallerInfo::PERMISSIONS_PASSED);
+    config(['database.connections.mysql.password' => 'synthetic-pass']);
     Livewire::test('core::database')
+        ->assertSet('form.dbPassword', '')
         ->set('form.host', '127.0.0.1')
-        ->set('form.port', 3306)
+        ->set('form.port', 1)
         ->set('form.database', 'test_db')
         ->set('form.dbUsername', 'root')
         ->set('form.dbPassword', '')
@@ -109,6 +112,7 @@ it('can run migrations', function (): void {
 });
 
 it('can create admin account', function (): void {
+    InstallerInfo::setStatus(InstallerInfo::MIGRATED);
     Livewire::test('core::admin-account')
         ->set('userAccount.username', 'admin')
         ->set('userAccount.email', 'test@example.com')
@@ -138,6 +142,7 @@ final class MockUserWithRole extends User
 it('assigns admin role if method exists', function (): void {
     Config::set('auth.providers.users.model', MockUserWithRole::class);
 
+    InstallerInfo::setStatus(InstallerInfo::MIGRATED);
     Livewire::test('core::admin-account')
         ->set('userAccount.username', 'admin2')
         ->set('userAccount.email', 'test2@example.com')
@@ -145,4 +150,15 @@ it('assigns admin role if method exists', function (): void {
         ->set('userAccount.passwordConfirmation', 'password')
         ->call('submit')
         ->assertSet('isCreated', true);
+});
+
+it('does not allow unconfigured permission paths or injected database options', function (): void {
+    Livewire::test('core::permissions')->call('fixPermissions', '../')->assertForbidden();
+    InstallerInfo::setStatus(InstallerInfo::PERMISSIONS_PASSED);
+    Livewire::test('core::database')
+        ->set('form.host', 'db;port=42')
+        ->set('form.dbUsername', "name\nAPP_DEBUG=true")
+        ->set('form.dbPassword', 'synthetic-password')
+        ->call('submit')->assertHasErrors(['form.host', 'form.dbUsername'])
+        ->assertSet('form.dbPassword', '');
 });

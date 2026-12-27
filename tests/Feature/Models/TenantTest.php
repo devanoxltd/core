@@ -9,6 +9,7 @@ use Illuminate\Support\Collection;
 use Workbench\App\Models\User;
 
 beforeEach(function (): void {
+    Illuminate\Support\Facades\Event::fake([Devanox\Core\Events\Tenant\Created::class]);
     Tenant::query()->forceDelete();
 
     $this->tenant = Tenant::query()->forceCreate([

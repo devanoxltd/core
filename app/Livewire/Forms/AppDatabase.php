@@ -26,12 +26,12 @@ final class AppDatabase extends Form
     public function rules(): array
     {
         return [
-            'appUrl' => 'required|string',
-            'host' => 'required|string',
-            'port' => 'required|integer',
-            'database' => 'required|string',
-            'dbUsername' => 'required|string',
-            'dbPassword' => 'nullable|string',
+            'appUrl' => 'required|string|not_regex:/[\x00\r\n]/',
+            'host' => 'required|string|not_regex:/[;\x00\r\n]/',
+            'port' => 'required|integer|between:1,65535',
+            'database' => 'required|string|not_regex:/[;\x00\r\n]/',
+            'dbUsername' => 'required|string|not_regex:/[\x00\r\n]/',
+            'dbPassword' => 'nullable|string|not_regex:/[\x00\r\n]/',
         ];
     }
 

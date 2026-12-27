@@ -304,7 +304,16 @@ final class CoreServiceProvider extends ServiceProvider
     private function registerLivewireComponents(): void
     {
         Livewire::addPersistentMiddleware([License::class]);
+        Livewire::listen('dehydrate', static function (mixed $component, \Livewire\Mechanisms\HandleComponents\ComponentContext $context): void {
+            $context->addMemo('tenant_context', tenant()?->getKey());
+        });
         Livewire::listen('snapshot-verified', static function (array $snapshot): void {
+            abort_unless(data_get($snapshot, 'memo.tenant_context') === tenant()?->getKey(), 404);
+
+            if (in_array(data_get($snapshot, 'memo.name'), ['core::install', 'core::requirements', 'core::permissions', 'core::database', 'core::migrations', 'core::admin-account'], true)) {
+                abort_unless(! isAppInstalled() && License::isCentral(request()), 404);
+            }
+
             if (data_get($snapshot, 'memo.name') === 'core::license') {
                 abort_unless(License::isCentral(request()), 404);
             }
@@ -349,6 +358,7 @@ final class CoreServiceProvider extends ServiceProvider
         });
 
         Queue::createPayloadUsing(static function (mixed $connection, mixed $queue, array $payload): array {
+            $context = ['tenant_context' => tenant()?->getKey()];
             $job = is_array($payload['data'] ?? null) ? $payload['data']['command'] ?? null : null;
 
             if ($job instanceof CallQueuedClosure) {
@@ -357,17 +367,21 @@ final class CoreServiceProvider extends ServiceProvider
                 $root = base_path(config()->string('core.module_path', 'modules')) . DIRECTORY_SEPARATOR;
 
                 if (is_string($source) && str_starts_with($source, $root)) {
-                    return ['module_origin' => 'Modules\\' . explode(DIRECTORY_SEPARATOR, mb_substr($source, mb_strlen($root)))[0]];
+                    return [...$context, 'module_origin' => 'Modules\\' . explode(DIRECTORY_SEPARATOR, mb_substr($source, mb_strlen($root)))[0]];
                 }
 
-                return ['module_origin' => $reflection->getNamespaceName()];
+                return [...$context, 'module_origin' => $reflection->getNamespaceName()];
             }
 
-            return [];
+            return $context;
         });
 
         Event::listen(JobProcessing::class, static function (JobProcessing $event): void {
             $payload = $event->job->payload();
+
+            if (array_key_exists('tenant_context', $payload) && $payload['tenant_context'] !== tenant()?->getKey()) {
+                throw new RuntimeException(__('core::tenancy.exceptions.context_mismatch'));
+            }
 
             foreach (array_unique(array_filter([$event->job->resolveQueuedJobClass(), $payload['displayName'] ?? '', $payload['module_origin'] ?? ''], is_string(...))) as $class) {
                 self::ensureModuleLicense($class);

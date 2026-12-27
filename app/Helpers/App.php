@@ -225,6 +225,18 @@ final class App
         );
     }
 
+    /** @return array<string, mixed>|null */
+    public static function verifyIssuerToken(
+        string $token, string $id, string $key, string $authorization,
+        ?string $product, ?string $module, ?string $domain,
+    ): ?array {
+        if (! LicenseConfig::authorizesIssuer($id, $key, $authorization)) {
+            return null;
+        }
+
+        return self::verifySignedTokenWithKeys($token, $key, $id, [], $product, $module, $domain);
+    }
+
     private static function matchesIdentifier(mixed $value, mixed $expected): bool
     {
         return ($expected === null && $value === null)
