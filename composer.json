@@ -44,8 +44,7 @@
         "pestphp/pest-plugin-faker": "^5.0",
         "pestphp/pest-plugin-laravel": "^5.0.1",
         "pestphp/pest-plugin-type-coverage": "^5.1.2",
-        "phpstan/extension-installer": "^1.4.4",
-        "rector/rector": "^2.9.7"
+        "phpstan/extension-installer": "^1.4.4"
     },
     "autoload": {
         "psr-4": {
