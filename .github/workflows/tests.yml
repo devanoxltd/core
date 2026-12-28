@@ -65,6 +65,6 @@ jobs:
 
       - name: Test Suite (Windows)
         if: runner.os == 'Windows'
-        run: vendor/bin/pest --parallel
+        run: vendor/bin/pest
 
 
