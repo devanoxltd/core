@@ -334,19 +334,28 @@ it('allows module requests and work only while the issuer proves its identity', 
         $this->artisan('devanox:license-check', ['--force' => true])->assertSuccessful();
         Http::assertNothingSent();
         config(['tenancy.enabled' => true]);
-        tenancy()->tenant = new Tenant;
+        createFakeModule('Orders', ['id' => TEST_MODULE_ID, 'availability' => 'tenant'], true);
+        $tenant = new Tenant;
+        $tenant->id = 7;
+        $tenant->config = ['database' => ['driver' => 'sqlite', 'database' => ':memory:']];
+        $tenant->setRelation('domains', new Illuminate\Database\Eloquent\Collection);
 
-        try {
+        tenancy()->run($tenant, function () use ($signer): void {
             expect(LicenseConfig::isIssuer())->toBeFalse()
                 ->and(LicenseConfig::isIssuerFor('License'))->toBeFalse()
                 ->and(License::isValidLicense())->toBeTrue()
-                ->and(License::isValidLicense('Reports'))->toBeFalse();
+                ->and(License::isValidLicense('Reports'))->toBeFalse()
+                ->and(Module::hasRuntimeLicense('Reports'))->toBeFalse()
+                ->and(Module::hasRuntimeLicense('Orders'))->toBeTrue();
 
-            $signer->key = null;
-            expect(License::isValidLicense())->toBeFalse();
-        } finally {
-            tenancy()->tenant = null;
-        }
+            withNonTestingEnvironment(function () use ($signer): void {
+                $job = 'Modules\Orders\App\Jobs\ExportOrders';
+                CoreServiceProvider::ensureModuleLicense($job);
+                $signer->key = null;
+                expect(License::isValidLicense())->toBeFalse()
+                    ->and(fn () => CoreServiceProvider::ensureModuleLicense($job))->toThrow(RuntimeException::class, 'Orders');
+            });
+        });
         expect(License::isValidLicense('License'))->toBeFalse();
     } finally {
         $settings->setValue(null, $original);

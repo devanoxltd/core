@@ -202,9 +202,23 @@ final class Module
         app()->instance(self::class . '.availability', $resolver);
     }
 
+    /**
+     * Check installation licensing independently of tenant assignments and user permissions.
+     */
+    public static function hasRuntimeLicense(string $module): bool
+    {
+        $tenant = tenant();
+
+        if ($tenant instanceof Tenant && config('tenancy.current') === $tenant && LicenseConfig::isIssuerInstallation()) {
+            return self::isEnabledForContext($module);
+        }
+
+        return isLicenseValid() && isLicenseValid($module);
+    }
+
     public static function isAvailable(string $module): bool
     {
-        if (! preg_match('/\A[A-Za-z][A-Za-z0-9]*\z/', $module) || ! self::isEnabled($module) || ! self::isValid($module) || ! self::supportsContext($module, tenant() instanceof Tenant)) {
+        if (! self::isEnabledForContext($module)) {
             return false;
         }
 
@@ -464,6 +478,13 @@ final class Module
         $moduleIds = $modules->pluck('id')->filter()->toArray();
 
         return array_diff(array_map(self::normalizeId(...), $requiredModules), array_map(self::normalizeId(...), $moduleIds)) === [];
+    }
+
+    private static function isEnabledForContext(string $module): bool
+    {
+        return preg_match('/\A[A-Za-z][A-Za-z0-9]*\z/', $module) === 1
+            && self::isEnabled($module) && self::isValid($module)
+            && self::supportsContext($module, tenant() instanceof Tenant);
     }
 
     /** @param array<string, mixed> $config */

@@ -63,7 +63,7 @@ final class License
             return $next($request);
         }
 
-        if (isLicenseValid() && ($module === null || isLicenseValid($module))) {
+        if ($module === null ? isLicenseValid() : Module::hasRuntimeLicense($module)) {
             return $next($request);
         }
 

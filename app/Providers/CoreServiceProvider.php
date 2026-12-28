@@ -77,7 +77,7 @@ final class CoreServiceProvider extends ServiceProvider
             return;
         }
 
-        if ($module !== null && (! isLicenseValid() || ! isLicenseValid($module))) {
+        if ($module !== null && ! Module::hasRuntimeLicense($module)) {
             throw new RuntimeException(__('core::module.commands.enable.invalid_license', ['module' => $module]));
         }
     }
@@ -321,7 +321,7 @@ final class CoreServiceProvider extends ServiceProvider
                     abort_unless(Module::isAvailable($package->name), 404);
 
                     if (! app()->runningUnitTests() && isAppInstalled() && ! request()->attributes->get(License::ACTIVATION_ONLY)) {
-                        abort_unless(isLicenseValid() && isLicenseValid($package->name), 403,
+                        abort_unless(Module::hasRuntimeLicense($package->name), 403,
                             __('core::module.commands.enable.invalid_license', ['module' => $package->name]));
                     }
                 }
