@@ -295,3 +295,11 @@ it('does not publish a state change when the enable marker cannot be written or 
     Event::assertNotDispatched(ModuleEnabled::class);
     Event::assertNotDispatched(ModuleDisabled::class);
 });
+
+it('rejects explicitly malformed availability without treating it as a legacy module', function (mixed $availability): void {
+    createFakeModule('Malformed', ['id' => TEST_MODULE_ID, 'availability' => $availability], true);
+    expect(Module::isValid('Malformed'))->toBeFalse()
+        ->and(Module::supportsContext('Malformed', false))->toBeFalse()
+        ->and(Module::supportsContext('Malformed', true))->toBeFalse()
+        ->and(fn () => Module::assertReady('Malformed'))->toThrow(Exception::class, __('core::module.requirements_not_fulfilled', ['module' => 'Malformed']));
+})->with([[null], ['unknown'], [false]]);

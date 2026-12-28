@@ -338,11 +338,15 @@ it('allows module requests and work only while the issuer proves its identity', 
 
         try {
             expect(LicenseConfig::isIssuer())->toBeFalse()
+                ->and(LicenseConfig::isIssuerFor('License'))->toBeFalse()
+                ->and(License::isValidLicense())->toBeTrue()
                 ->and(License::isValidLicense('Reports'))->toBeFalse();
+
+            $signer->key = null;
+            expect(License::isValidLicense())->toBeFalse();
         } finally {
             tenancy()->tenant = null;
         }
-        $signer->key = null;
         expect(License::isValidLicense('License'))->toBeFalse();
     } finally {
         $settings->setValue(null, $original);

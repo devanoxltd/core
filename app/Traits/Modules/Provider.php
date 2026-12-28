@@ -8,6 +8,7 @@ use Closure;
 use Devanox\Core\Providers\CoreServiceProvider;
 use Devanox\Core\Support\Module;
 use Illuminate\Console\Command;
+use Illuminate\Console\Scheduling\Event;
 use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Contracts\Container\Container;
 use Illuminate\Support\Facades\Blade;
@@ -25,6 +26,9 @@ use function Devanox\Core\Helpers\tenant;
  */
 trait Provider
 {
+    /** @var list<Event> */
+    private array $tenantCommandSchedules = [];
+
     /**
      * Get the name of the module from the calling class.
      */
@@ -151,6 +155,21 @@ trait Provider
         }
     }
 
+    /** Schedule operational work in each eligible tenant or once on the standalone installation. */
+    protected function scheduleTenantCommand(string $command): Event
+    {
+        $schedule = $this->app->make(Schedule::class);
+
+        if (! config('tenancy.enabled', false)) {
+            return $schedule->command($command);
+        }
+
+        $event = $schedule->command('tenant', [$command, '--module' => self::name()]);
+        $this->tenantCommandSchedules[] = $event;
+
+        return $event;
+    }
+
     /**
      * Register command schedules for the module.
      * To be implemented by the service provider.
@@ -210,6 +229,13 @@ trait Provider
             $this->registerCommandSchedules();
 
             foreach (array_slice($schedule->events(), $before) as $event) {
+                if (in_array($event, $this->tenantCommandSchedules, true)) {
+                    // The dispatcher checks entitlement after entering each tenant. The command still enforces its license.
+                    $event->when(static fn (): bool => tenant() === null && Module::isEnabled(self::name()) && Module::supportsContext(self::name(), true));
+
+                    continue;
+                }
+
                 $event->when(static function (): bool {
                     try {
                         CoreServiceProvider::ensureModuleLicense(static::class);

@@ -30,6 +30,8 @@ final class Module
 {
     public const string MODULES_PATH = 'modules';
 
+    public const array AVAILABILITIES = ['central', 'tenant', 'both'];
+
     public const string ENABLE_FILE = 'enable';
 
     /**
@@ -134,7 +136,7 @@ final class Module
         $id = $config['id'] ?? null;
 
         return is_string($id) && Str::isUuid($id)
-            && in_array($config['availability'] ?? 'both', ['central', 'tenant', 'both'], true);
+            && self::availability($config) !== null;
     }
 
     public static function assertUniqueIds(): void
@@ -186,7 +188,7 @@ final class Module
 
     public static function supportsContext(string $module, bool $tenantContext): bool
     {
-        return match (self::config($module)['availability'] ?? 'both') {
+        return match (self::availability(self::config($module))) {
             'central' => ! $tenantContext,
             'tenant' => $tenantContext || ! config('tenancy.enabled', false),
             'both' => true,
@@ -286,7 +288,7 @@ final class Module
 
         self::assertIdAvailable($module, self::config($module, $path)['id'] ?? null, $seen);
 
-        if (! in_array(self::config($module, $path)['availability'] ?? 'both', ['central', 'tenant', 'both'], true)
+        if (self::availability(self::config($module, $path)) === null
             || ! self::isRequirementsFullFill($module, $path)) {
             throw new Exception(__('core::module.requirements_not_fulfilled', ['module' => $module]));
         }
@@ -462,6 +464,16 @@ final class Module
         $moduleIds = $modules->pluck('id')->filter()->toArray();
 
         return array_diff(array_map(self::normalizeId(...), $requiredModules), array_map(self::normalizeId(...), $moduleIds)) === [];
+    }
+
+    /** @param array<string, mixed> $config */
+    private static function availability(array $config): ?string
+    {
+        if (! array_key_exists('availability', $config)) {
+            return 'both';
+        }
+
+        return in_array($config['availability'], self::AVAILABILITIES, true) ? $config['availability'] : null;
     }
 
     /** @param array<string, true> $removed */

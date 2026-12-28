@@ -5,7 +5,9 @@ declare(strict_types=1);
 namespace Devanox\Core\Console\Commands;
 
 use Devanox\Core\Contracts\Models\Tenant as TenantContract;
+use Devanox\Core\Enums\Tenant\Status;
 use Devanox\Core\Exceptions\TenantContextException;
+use Devanox\Core\Support\Module;
 use Illuminate\Console\Attributes\Description;
 use Illuminate\Console\Attributes\Signature;
 use Illuminate\Console\Command;
@@ -16,7 +18,7 @@ use Illuminate\Support\Facades\Artisan;
 use function Devanox\Core\Helpers\tenancy;
 
 #[Description('Execute an artisan command for a specific tenant')]
-#[Signature('tenant {artisanCommand : The command to execute} {--tenant= : The tenant to execute the command for}')]
+#[Signature('tenant {artisanCommand : The command to execute} {--tenant= : The tenant to execute the command for} {--module= : Limit execution to active tenants with this module available}')]
 final class TenantCommand extends Command
 {
     /**
@@ -31,6 +33,7 @@ final class TenantCommand extends Command
         }
 
         $tenant = $this->option('tenant');
+        $module = $this->option('module');
 
         /** @var class-string<TenantContract&Model> $tenantClass */
         $tenantClass = config('tenancy.models.tenant', \Devanox\Core\Models\Tenant::class);
@@ -45,9 +48,14 @@ final class TenantCommand extends Command
             ->with([
                 'domains',
             ])
+            ->when($module !== null, static fn (Builder $query) => $query->where('status', Status::Active->value))
             ->when($tenant !== null, fn (Builder $query) => $query->where($tenantKeyName, $tenant));
 
-        if ($tenants->count() === 0) {
+        if (! $tenants->exists()) {
+            if ($module !== null && $tenant === null) {
+                return Command::SUCCESS;
+            }
+
             $this->error(__('core::tenancy.commands.run.no_tenants'));
 
             return Command::FAILURE;
@@ -58,7 +66,11 @@ final class TenantCommand extends Command
         foreach ($tenants->cursor() as $tenant) {
             /** @var TenantContract&Model $tenant */
             try {
-                tenancy()->run($tenant, function () use (&$exitCode): void {
+                tenancy()->run($tenant, function () use (&$exitCode, $module): void {
+                    if ($module !== null && (! is_string($module) || ! Module::isAvailable($module))) {
+                        return;
+                    }
+
                     $code = $this->runArtisanCommand();
 
                     if ($code !== Command::SUCCESS) {

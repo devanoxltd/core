@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use Devanox\Core\Console\Commands\TenantCommand;
 use Devanox\Core\Models\Tenant;
+use Devanox\Core\Support\Module;
 use Illuminate\Console\Command;
 use Illuminate\Console\OutputStyle;
 use Illuminate\Support\Facades\Artisan;
@@ -178,4 +179,33 @@ it('fails when no tenant is set internally', function (): void {
 
     expect($status)->toBe(1)
         ->and($output->fetch())->toContain('No tenant is set.');
+});
+
+it('dispatches scheduled work only inside active tenants entitled to the module', function (): void {
+    createFakeModule('Reports', ['id' => TEST_MODULE_ID, 'availability' => 'tenant'], true);
+    $checked = [];
+    $executed = [];
+    Module::resolveAvailabilityUsing(static function (string $module) use (&$checked): bool {
+        $checked[] = tenancy()->tenant?->getKey();
+
+        return $module === 'Reports' && tenancy()->tenant?->getKey() === 2;
+    });
+    Artisan::command('scheduled-report', function () use (&$executed): void {
+        $executed[] = tenancy()->tenant?->getKey();
+    });
+
+    try {
+        $arguments = ['artisanCommand' => 'scheduled-report', '--module' => 'Reports'];
+        expect(Artisan::call('tenant', $arguments))->toBe(0)
+            ->and($checked)->toEqualCanonicalizing([1, 2])
+            ->and($executed)->toBe([2])
+            ->and(tenancy()->tenant)->toBeNull();
+
+        Tenant::query()->update(['status' => 'suspended']);
+        expect(Artisan::call('tenant', $arguments))->toBe(0)
+            ->and($checked)->toHaveCount(2)
+            ->and($executed)->toBe([2]);
+    } finally {
+        deleteFakeModule('Reports');
+    }
 });

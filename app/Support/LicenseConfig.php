@@ -27,10 +27,12 @@ final class LicenseConfig
 
     public static function isIssuer(): bool
     {
-        if (tenant() !== null) {
-            return false;
-        }
+        return tenant() === null && self::isIssuerInstallation();
+    }
 
+    /** The installation's application license is shared, but issuer privileges remain central. */
+    public static function isIssuerInstallation(): bool
+    {
         if (app()->runningInConsole()) {
             return self::isGenuineLicenseServer();
         }
