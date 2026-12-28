@@ -57,7 +57,7 @@ final class License extends Model
      */
     public static function isValidLicense(?string $module = null): bool
     {
-        if (LicenseConfig::isIssuerFor($module)) {
+        if (LicenseConfig::isIssuer()) {
             return true;
         }
 

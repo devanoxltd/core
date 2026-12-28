@@ -50,13 +50,13 @@ final class LicenseCheck extends Command
             warning(__('core::app.commands.license_check.deleted_garbage', ['count' => $deletedCount]));
         }
 
-        $query = License::query();
+        if (LicenseConfig::isIssuer()) {
+            warning(__('core::app.commands.license_check.none_found'));
 
-        if (LicenseConfig::isIssuerFor(null)) {
-            $query->where('is_module', true)->where('module_name', '!=', 'License');
+            return self::SUCCESS;
         }
 
-        $licenses = $query->whereIn('status', ['active', 'valid'])->lazyById();
+        $licenses = License::query()->whereIn('status', ['active', 'valid'])->lazyById();
         $checkedCount = 0;
         $hasErrors = false;
 

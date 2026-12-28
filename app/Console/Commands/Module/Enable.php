@@ -99,7 +99,7 @@ final class Enable extends Command
                 /** @var License|null $license */
                 $license = $licenses->firstWhere('module_name', $m->name);
 
-                if (! LicenseConfig::isIssuerFor($m->name) && ! $license?->isValid()) {
+                if (! LicenseConfig::isIssuer() && ! $license?->isValid()) {
                     error(__('core::module.commands.enable.invalid_license', ['module' => $m->name]));
                     $hasErrors = true;
                 } else {

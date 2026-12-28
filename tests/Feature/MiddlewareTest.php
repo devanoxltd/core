@@ -279,7 +279,7 @@ it('checks the module independently of the application on each request', functio
     });
 });
 
-it('recognizes the trusted issuer without licensing unrelated modules or checking itself remotely', function (): void {
+it('allows module requests and work only while the issuer proves its identity', function (): void {
     $pair = sodium_crypto_sign_keypair();
     $signer = new class
     {
@@ -315,7 +315,9 @@ it('recognizes the trusted issuer without licensing unrelated modules or checkin
             $next = fn (): Response => new Response('OK');
             expect($middleware->handle($request, $next)->getStatusCode())->toBe(200)
                 ->and($middleware->handle($request, $next, 'License')->getStatusCode())->toBe(200)
-                ->and($middleware->handle($request, $next, 'Reports')->getStatusCode())->toBe(403);
+                ->and($middleware->handle(Request::create('/reports'), $next, 'Reports')->getStatusCode())->toBe(200);
+            CoreServiceProvider::ensureModuleLicense('Modules\Dev\App\Console\Commands\ModuleMakeCommand');
+            CoreServiceProvider::ensureModuleLicense('Modules\Reports\App\Jobs\ExportReports');
         });
 
         foreach ([null, 'License'] as $name) {

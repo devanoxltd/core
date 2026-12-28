@@ -20,10 +20,11 @@ final class LicenseConfig
 
     public static function isIssuerFor(?string $module): bool
     {
-        if ($module !== null && $module !== 'License') {
-            return false;
-        }
+        return ($module === null || $module === 'License') && self::isIssuer();
+    }
 
+    public static function isIssuer(): bool
+    {
         if (app()->runningInConsole()) {
             return self::isGenuineLicenseServer();
         }
