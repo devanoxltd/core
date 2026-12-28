@@ -260,6 +260,8 @@ it('detects the genuine license server only when the module signer and matching 
 
 it('checks the module independently of the application on each request', function (): void {
     markAppInstalled();
+    createFakeModule('Reports', ['id' => TEST_MODULE_ID, 'availability' => 'tenant'], true);
+    config(['tenancy.enabled' => false]);
     License::query()->create(signedAttributes(['key' => 'app', 'status' => 'valid', 'purchase_at' => now(), 'last_checked_at' => now()]));
     $license = License::query()->create(signedAttributes([
         'key' => 'module', 'is_module' => true, 'module_name' => 'Reports',
@@ -309,6 +311,10 @@ it('allows module requests and work only while the issuer proves its identity', 
             deleteFakeModule('License');
         }
 
+        foreach (['Dev', 'Reports', 'License'] as $name) {
+            createFakeModule($name, ['id' => (string) Illuminate\Support\Str::uuid(), 'availability' => 'central'], true);
+        }
+
         withNonTestingEnvironment(function (): void {
             $middleware = new LicenseMiddleware;
             $request = Request::create('/api/license/health');
@@ -327,6 +333,15 @@ it('allows module requests and work only while the issuer proves its identity', 
         Http::fake();
         $this->artisan('devanox:license-check', ['--force' => true])->assertSuccessful();
         Http::assertNothingSent();
+        config(['tenancy.enabled' => true]);
+        tenancy()->tenant = new Tenant;
+
+        try {
+            expect(LicenseConfig::isIssuer())->toBeFalse()
+                ->and(License::isValidLicense('Reports'))->toBeFalse();
+        } finally {
+            tenancy()->tenant = null;
+        }
         $signer->key = null;
         expect(License::isValidLicense('License'))->toBeFalse();
     } finally {
@@ -336,6 +351,8 @@ it('allows module requests and work only while the issuer proves its identity', 
 
 it('rechecks queued module work when the worker processes each job', function (): void {
     markAppInstalled();
+    createFakeModule('Reports', ['id' => TEST_MODULE_ID, 'availability' => 'tenant'], true);
+    config(['tenancy.enabled' => false]);
     $job = Mockery::mock(Job::class);
     $job->shouldReceive('payload')->andReturn([]);
     $job->shouldReceive('resolveQueuedJobClass')->andReturn('Modules\\Reports\\App\\Jobs\\ExportReports');
@@ -379,6 +396,8 @@ it('limits Livewire updates to the activation form after application access expi
 
 it('requires both licenses for wrapped work even when a module alone is valid', function (string $wrapper, string $origin): void {
     markAppInstalled();
+    createFakeModule('Reports', ['id' => TEST_MODULE_ID, 'availability' => 'tenant'], true);
+    config(['tenancy.enabled' => false]);
     $job = Mockery::mock(Job::class);
     $job->shouldReceive('payload')->andReturn([$origin => 'Modules\\Reports\\App\\Export']);
     $job->shouldReceive('resolveQueuedJobClass')->andReturn($wrapper);
@@ -526,3 +545,38 @@ it('allows only requests matching the active tenant host when tenancy current is
         config(['tenancy.current' => null]);
     }
 });
+
+it('checks module context and enabled state for direct requests and queued work', function (string $availability, bool $central, bool $tenant): void {
+    config(['tenancy.enabled' => true]);
+    createFakeModule('Reports', ['id' => TEST_MODULE_ID, 'availability' => $availability], true);
+    $request = Request::create('/reports');
+    $handle = fn (): SymfonyResponse => (new LicenseMiddleware)->handle($request, fn (): Response => new Response('OK'), 'Reports');
+    $work = fn () => CoreServiceProvider::ensureModuleLicense('Modules\Reports\App\Jobs\Export');
+
+    try {
+        foreach ([[$central, null], [$tenant, new Tenant], [$central, null]] as [$allowed, $context]) {
+            tenancy()->tenant = $context;
+
+            if ($allowed) {
+                expect($handle()->getStatusCode())->toBe(200);
+                $work();
+            } else {
+                expect($handle)->toThrow(NotFoundHttpException::class)
+                    ->and($work)->toThrow(RuntimeException::class);
+            }
+        }
+
+        config(['tenancy.enabled' => false]);
+        expect($handle()->getStatusCode())->toBe(200);
+        File::delete(Module::path('Reports', true, true));
+        expect($handle)->toThrow(NotFoundHttpException::class)
+            ->and($work)->toThrow(RuntimeException::class);
+    } finally {
+        tenancy()->tenant = null;
+        deleteFakeModule('Reports');
+    }
+})->with([
+    ['central', true, false],
+    ['tenant', false, true],
+    ['both', true, true],
+]);

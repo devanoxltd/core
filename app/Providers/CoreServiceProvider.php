@@ -59,6 +59,12 @@ final class CoreServiceProvider extends ServiceProvider
 
     public static function ensureModuleLicense(string $class): void
     {
+        $module = str_starts_with($class, 'Modules\\') ? explode('\\', $class, 3)[1] : null;
+
+        if ($module !== null && (($module === 'License' && tenant() instanceof Tenant) || ! Module::isAvailable($module))) {
+            throw new RuntimeException(__('core::module.unavailable', ['module' => $module]));
+        }
+
         if (! isAppInstalled() || app()->runningUnitTests()) {
             return;
         }
@@ -71,13 +77,7 @@ final class CoreServiceProvider extends ServiceProvider
             return;
         }
 
-        if (! str_starts_with($class, 'Modules\\')) {
-            return;
-        }
-
-        $module = explode('\\', $class, 3)[1];
-
-        if (($module === 'License' && tenant() instanceof Tenant) || ! isLicenseValid() || ! isLicenseValid($module)) {
+        if ($module !== null && (! isLicenseValid() || ! isLicenseValid($module))) {
             throw new RuntimeException(__('core::module.commands.enable.invalid_license', ['module' => $module]));
         }
     }
@@ -310,6 +310,22 @@ final class CoreServiceProvider extends ServiceProvider
         });
         Livewire::listen('snapshot-verified', static function (array $snapshot): void {
             abort_unless(data_get($snapshot, 'memo.tenant_context') === tenant()?->getKey(), 404);
+
+            $name = data_get($snapshot, 'memo.name');
+
+            if (is_string($name) && str_contains($name, '::')) {
+                $prefix = explode('::', $name, 2)[0];
+                $package = Module::get()->firstWhere('prefix', $prefix);
+
+                if ($package !== null) {
+                    abort_unless(Module::isAvailable($package->name), 404);
+
+                    if (! app()->runningUnitTests() && isAppInstalled() && ! request()->attributes->get(License::ACTIVATION_ONLY)) {
+                        abort_unless(isLicenseValid() && isLicenseValid($package->name), 403,
+                            __('core::module.commands.enable.invalid_license', ['module' => $package->name]));
+                    }
+                }
+            }
 
             if (in_array(data_get($snapshot, 'memo.name'), ['core::install', 'core::requirements', 'core::permissions', 'core::database', 'core::migrations', 'core::admin-account'], true)) {
                 abort_unless(! isAppInstalled() && License::isCentral(request()), 404);

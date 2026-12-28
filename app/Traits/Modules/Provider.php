@@ -7,12 +7,15 @@ namespace Devanox\Core\Traits\Modules;
 use Closure;
 use Devanox\Core\Providers\CoreServiceProvider;
 use Devanox\Core\Support\Module;
+use Illuminate\Console\Command;
 use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Contracts\Container\Container;
 use Illuminate\Support\Facades\Blade;
 use Livewire\Livewire;
 use ReflectionClass;
 use RuntimeException;
+
+use function Devanox\Core\Helpers\tenant;
 
 /**
  * This trait is used to register all the necessary components of a module.
@@ -134,6 +137,10 @@ trait Provider
 
                 $method = method_exists($command, 'handle') ? 'handle' : '__invoke';
                 $this->app->bindMethod($command . '@' . $method, static function (object $instance, Container $container) use ($method): mixed {
+                    if (! Module::supportsContext(self::name(), tenant() !== null)) {
+                        return Command::FAILURE;
+                    }
+
                     CoreServiceProvider::ensureModuleLicense($instance::class);
 
                     return $container->call(Closure::fromCallable([$instance, $method]));

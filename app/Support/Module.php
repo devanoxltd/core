@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Devanox\Core\Support;
 
+use Closure;
 use Devanox\Core\Contracts\Models\Tenant;
 use Devanox\Core\Events\ModuleDisabled;
 use Devanox\Core\Events\ModuleEnabled;
@@ -132,7 +133,8 @@ final class Module
         $config = self::config($module, $path);
         $id = $config['id'] ?? null;
 
-        return is_string($id) && Str::isUuid($id);
+        return is_string($id) && Str::isUuid($id)
+            && in_array($config['availability'] ?? 'both', ['central', 'tenant', 'both'], true);
     }
 
     public static function assertUniqueIds(): void
@@ -180,6 +182,39 @@ final class Module
     public static function isEnabled(string $module): bool
     {
         return is_file(self::path($module, true, true));
+    }
+
+    public static function supportsContext(string $module, bool $tenantContext): bool
+    {
+        return match (self::config($module)['availability'] ?? 'both') {
+            'central' => ! $tenantContext,
+            'tenant' => $tenantContext || ! config('tenancy.enabled', false),
+            'both' => true,
+            default => false,
+        };
+    }
+
+    /** @param Closure(string): bool $resolver */
+    public static function resolveAvailabilityUsing(Closure $resolver): void
+    {
+        app()->instance(self::class . '.availability', $resolver);
+    }
+
+    public static function isAvailable(string $module): bool
+    {
+        if (! preg_match('/\A[A-Za-z][A-Za-z0-9]*\z/', $module) || ! self::isEnabled($module) || ! self::isValid($module) || ! self::supportsContext($module, tenant() instanceof Tenant)) {
+            return false;
+        }
+
+        $key = self::class . '.availability';
+
+        if (! app()->bound($key)) {
+            return true;
+        }
+
+        $resolver = app($key);
+
+        return $resolver instanceof Closure && $resolver($module) === true;
     }
 
     public static function isDisabled(string $module): bool
@@ -251,7 +286,8 @@ final class Module
 
         self::assertIdAvailable($module, self::config($module, $path)['id'] ?? null, $seen);
 
-        if (! self::isRequirementsFullFill($module, $path)) {
+        if (! in_array(self::config($module, $path)['availability'] ?? 'both', ['central', 'tenant', 'both'], true)
+            || ! self::isRequirementsFullFill($module, $path)) {
             throw new Exception(__('core::module.requirements_not_fulfilled', ['module' => $module]));
         }
     }
@@ -290,6 +326,10 @@ final class Module
         $modules = self::get()->where('enabled', true);
 
         foreach ($modules as $module) {
+            if (! self::supportsContext($module->name, tenant() !== null)) {
+                continue;
+            }
+
             $seederFile = self::pathFor($module->name, 'seeders') . DIRECTORY_SEPARATOR . 'DatabaseSeeder.php';
 
             if (file_exists($seederFile)) {

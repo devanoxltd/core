@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Devanox\Core\Support;
 
+use function Devanox\Core\Helpers\tenant;
+
 /**
  * Immutable licensing configuration bundled inside the core package.
  *
@@ -25,6 +27,10 @@ final class LicenseConfig
 
     public static function isIssuer(): bool
     {
+        if (tenant() !== null) {
+            return false;
+        }
+
         if (app()->runningInConsole()) {
             return self::isGenuineLicenseServer();
         }

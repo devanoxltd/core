@@ -6,6 +6,7 @@ namespace Devanox\Core\Http\Middleware;
 
 use Closure;
 use Devanox\Core\Support\LicenseConfig;
+use Devanox\Core\Support\Module;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Route;
 use Livewire\Livewire;
@@ -40,6 +41,10 @@ final class License
      */
     public function handle(Request $request, Closure $next, ?string $module = null): Response
     {
+        if ($module !== null) {
+            abort_unless(Module::isAvailable($module), 404);
+        }
+
         if (app()->runningUnitTests() || ! isAppInstalled()) {
             return $next($request);
         }

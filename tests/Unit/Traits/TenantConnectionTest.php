@@ -30,3 +30,15 @@ it('returns default connection if tenant connection is not set', function (): vo
     expect($model->getConnectionName())->toBe('mysql');
     Config::set('database.default', $oldDefault);
 });
+
+it('uses the main connection in standalone mode even with a configured tenant database', function (): void {
+    Config::set('tenancy.enabled', false);
+    Config::set('database.default', 'sqlite');
+    Config::set('tenancy.database.tenant_connection', 'other');
+    $model = new class
+    {
+        use TenantConnection;
+    };
+
+    expect($model->getConnectionName())->toBe('sqlite');
+});

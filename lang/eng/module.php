@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 return [
+    'unavailable' => 'Module :module is unavailable in this context.',
     'central_only' => 'Manage installation licenses and module state from the central application.',
     'requirements_not_fulfilled' => 'Module :module cannot be enabled due to unmet requirements.',
     'missing_required' => 'Module :module requires a module that is not installed. Required module ID: :required',

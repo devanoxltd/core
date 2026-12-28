@@ -11,6 +11,7 @@ use Illuminate\Console\Command;
 use Illuminate\Support\Str;
 use Symfony\Component\Console\Attribute\AsCommand;
 
+use function Devanox\Core\Helpers\tenant;
 use function Laravel\Prompts\confirm;
 use function Laravel\Prompts\error;
 use function Laravel\Prompts\info;
@@ -33,6 +34,10 @@ final class Migrate extends Command
         }
 
         $modules = Module::get()->where('enabled', true);
+
+        if (tenant() !== null) {
+            $modules = $modules->filter(static fn (object $module): bool => Module::supportsContext($module->name, true));
+        }
 
         /** @var string|null $moduleName */
         $moduleName = $this->argument('module');

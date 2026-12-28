@@ -8,7 +8,9 @@ trait TenantConnection
 {
     public function getConnectionName(): string
     {
-        $tenantConnection = config('tenancy.database.tenant_connection');
+        $tenantConnection = config('tenancy.enabled')
+            ? config('tenancy.database.tenant_connection')
+            : null;
 
         if (is_string($tenantConnection) && $tenantConnection !== '') {
             return $tenantConnection;

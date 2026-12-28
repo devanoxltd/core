@@ -278,6 +278,7 @@ PHP;
 
 it('filters scheduled module tasks and nested command calls using current licenses', function (): void {
     $path = createFakeProviderModule('ScheduledModule', ['id' => TEST_MODULE_ID]);
+    touch(Module::path('ScheduledModule', true, true));
     file_put_contents($path, <<<'PHP'
 <?php
 namespace Modules\ScheduledModule\App\Providers;
@@ -326,6 +327,9 @@ PHP);
         ]));
         expect($event->filtersPass($this->app))->toBeTrue()
             ->and(app()->call([$command, 'handle']))->toBe(0);
+        File::delete(Module::path('ScheduledModule', true, true));
+        expect($event->filtersPass($this->app))->toBeFalse()
+            ->and(fn () => app()->call([$command, 'handle']))->toThrow(RuntimeException::class);
     } finally {
         app()->instance('env', $environment);
         File::delete($installed);
