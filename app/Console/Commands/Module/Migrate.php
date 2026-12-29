@@ -35,7 +35,7 @@ final class Migrate extends Command
 
         $modules = Module::get()->where('enabled', true);
 
-        if (tenant() !== null) {
+        if (tenant() instanceof \Devanox\Core\Contracts\Models\Tenant) {
             $modules = $modules->filter(static fn (object $module): bool => Module::supportsContext($module->name, true));
         }
 

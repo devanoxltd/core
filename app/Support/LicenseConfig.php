@@ -27,7 +27,7 @@ final class LicenseConfig
 
     public static function isIssuer(): bool
     {
-        return tenant() === null && self::isIssuerInstallation();
+        return ! tenant() instanceof \Devanox\Core\Contracts\Models\Tenant && self::isIssuerInstallation();
     }
 
     /** The installation's application license is shared, but issuer privileges remain central. */

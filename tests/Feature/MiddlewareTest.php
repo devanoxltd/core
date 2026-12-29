@@ -13,6 +13,7 @@ use Devanox\Core\Support\Module;
 use Devanox\Core\Support\TenantDatabaseContext;
 use Illuminate\Console\Events\CommandStarting;
 use Illuminate\Contracts\Queue\Job;
+use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Events\CallQueuedListener;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
@@ -25,6 +26,7 @@ use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Route;
+use Illuminate\Support\Str;
 use Livewire\Livewire;
 use Livewire\Mechanisms\HandleRequests\EndpointResolver;
 use Symfony\Component\Console\Input\ArrayInput;
@@ -313,7 +315,7 @@ it('allows module requests and work only while the issuer proves its identity', 
         }
 
         foreach (['Dev', 'Reports', 'License'] as $name) {
-            createFakeModule($name, ['id' => (string) Illuminate\Support\Str::uuid(), 'availability' => 'central'], true);
+            createFakeModule($name, ['id' => (string) Str::uuid(), 'availability' => 'central'], true);
         }
 
         withNonTestingEnvironment(function (): void {
@@ -339,7 +341,7 @@ it('allows module requests and work only while the issuer proves its identity', 
         $tenant = new Tenant;
         $tenant->id = 7;
         $tenant->config = ['database' => ['driver' => 'sqlite', 'database' => ':memory:']];
-        $tenant->setRelation('domains', new Illuminate\Database\Eloquent\Collection);
+        $tenant->setRelation('domains', new Collection);
 
         tenancy()->run($tenant, function () use ($signer): void {
             expect(LicenseConfig::isIssuer())->toBeFalse()
@@ -367,7 +369,7 @@ it('keeps issuer module coverage tied to the initialized instance across tenant 
     markAppInstalled();
     config(['tenancy.enabled' => true]);
     createFakeModule('Orders', ['id' => TEST_MODULE_ID, 'availability' => 'tenant'], true);
-    createFakeModule('AdminTools', ['id' => (string) Illuminate\Support\Str::uuid(), 'availability' => 'central'], true);
+    createFakeModule('AdminTools', ['id' => (string) Str::uuid(), 'availability' => 'central'], true);
     License::query()->create(signedAttributes(['key' => 'app', 'status' => 'valid', 'last_checked_at' => now()]));
     License::query()->create(signedAttributes([
         'key' => 'orders', 'is_module' => true, 'module_name' => 'Orders', 'status' => 'invalid', 'last_checked_at' => now(),

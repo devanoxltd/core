@@ -141,7 +141,7 @@ trait Provider
 
                 $method = method_exists($command, 'handle') ? 'handle' : '__invoke';
                 $this->app->bindMethod($command . '@' . $method, static function (object $instance, Container $container) use ($method): mixed {
-                    if (! Module::supportsContext(self::name(), tenant() !== null)) {
+                    if (! Module::supportsContext(self::name(), tenant() instanceof \Devanox\Core\Contracts\Models\Tenant)) {
                         return Command::FAILURE;
                     }
 
@@ -231,7 +231,7 @@ trait Provider
             foreach (array_slice($schedule->events(), $before) as $event) {
                 if (in_array($event, $this->tenantCommandSchedules, true)) {
                     // The dispatcher checks entitlement after entering each tenant. The command still enforces its license.
-                    $event->when(static fn (): bool => tenant() === null && Module::isEnabled(self::name()) && Module::supportsContext(self::name(), true));
+                    $event->when(static fn (): bool => ! tenant() instanceof \Devanox\Core\Contracts\Models\Tenant && Module::isEnabled(self::name()) && Module::supportsContext(self::name(), true));
 
                     continue;
                 }

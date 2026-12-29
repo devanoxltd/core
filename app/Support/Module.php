@@ -228,7 +228,7 @@ final class Module
             return true;
         }
 
-        $resolver = app($key);
+        $resolver = resolve($key);
 
         return $resolver instanceof Closure && $resolver($module) === true;
     }
@@ -342,7 +342,7 @@ final class Module
         $modules = self::get()->where('enabled', true);
 
         foreach ($modules as $module) {
-            if (! self::supportsContext($module->name, tenant() !== null)) {
+            if (! self::supportsContext($module->name, tenant() instanceof Tenant)) {
                 continue;
             }
 
