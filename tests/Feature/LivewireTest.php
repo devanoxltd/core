@@ -4,10 +4,15 @@ declare(strict_types=1);
 
 use Devanox\Core\Helpers\InstallerInfo;
 use Devanox\Core\Models\License;
+use Devanox\Core\Support\Module;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Http;
 use Livewire\Livewire;
+use Symfony\Component\HttpKernel\Exception\HttpException;
+use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
+
+use function Livewire\trigger;
 
 beforeEach(function (): void {
     $this->installedFile = storage_path('installed');
@@ -144,4 +149,33 @@ it('cannot skip the setup sequence or replay installer actions after completion'
     $page = Livewire::test('core::install');
     File::put(storage_path('installed'), '');
     $page->call('goToStep', 'requirements')->assertNotFound();
+});
+
+it('enforces module availability and runtime licenses on verified Livewire snapshots', function (): void {
+    $moduleName = 'GatedSnapshot';
+    createFakeModule($moduleName, ['id' => TEST_MODULE_ID, 'availability' => 'both'], true);
+    $installed = storage_path('installed');
+    $environment = app()->environment();
+
+    try {
+        File::put($installed, '');
+        app()->instance('env', 'local');
+
+        $event = new HttpException(403);
+        expect(fn () => trigger('snapshot-verified', [
+            'memo' => ['tenant_context' => null, 'name' => 'gated-snapshot::widget'],
+        ]))->toThrow($event::class);
+
+        $moduleDir = Module::path($moduleName, true);
+        File::put($moduleDir . '/Config/config.php', "<?php return ['id' => '" . TEST_MODULE_ID . "', 'availability' => 'tenant'];");
+        Module::clearCache();
+
+        expect(fn () => trigger('snapshot-verified', [
+            'memo' => ['tenant_context' => null, 'name' => 'gated-snapshot::widget'],
+        ]))->toThrow(NotFoundHttpException::class);
+    } finally {
+        app()->instance('env', $environment);
+        File::delete($installed);
+        deleteFakeModule($moduleName);
+    }
 });

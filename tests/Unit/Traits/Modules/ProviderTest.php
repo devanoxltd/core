@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Tests\Unit\Traits\Modules;
 
 use Devanox\Core\Models\License;
+use Devanox\Core\Models\Tenant;
 use Devanox\Core\Support\Module;
 use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Contracts\Translation\Translator;
@@ -12,8 +13,12 @@ use Illuminate\Support\Facades\File;
 use Modules\FakeModule\App\Providers\FakeModuleServiceProvider;
 use Modules\ScheduledModule\App\Providers\ScheduledCommand;
 use Modules\ScheduledModule\App\Providers\ScheduledModuleServiceProvider;
+use Modules\TenantScheduledModule\App\Providers\TenantOnlyCommand;
+use Modules\TenantScheduledModule\App\Providers\TenantScheduledModuleServiceProvider;
 use ReflectionMethod;
 use RuntimeException;
+
+use function Devanox\Core\Helpers\tenancy;
 
 beforeEach(function (): void {
     cleanModulesDirectory();
@@ -333,5 +338,70 @@ PHP);
     } finally {
         app()->instance('env', $environment);
         File::delete($installed);
+    }
+});
+
+it('schedules tenant commands with standalone fallback and enforces command context', function (): void {
+    $path = createFakeProviderModule('TenantScheduledModule', ['id' => TEST_MODULE_ID, 'availability' => 'tenant']);
+    touch(Module::path('TenantScheduledModule', true, true));
+    file_put_contents($path, <<<'PHP'
+<?php
+namespace Modules\TenantScheduledModule\App\Providers;
+final class TenantOnlyCommand extends \Illuminate\Console\Command
+{
+    protected $signature = 'demo:tenant-only';
+    public function handle(): int
+    {
+        return self::SUCCESS;
+    }
+}
+final class TenantScheduledModuleServiceProvider extends \Illuminate\Support\ServiceProvider
+{
+    use \Devanox\Core\Traits\Modules\Provider;
+    protected array $commands = [TenantOnlyCommand::class];
+    public function register(): void
+    {
+        $this->registerAll();
+    }
+    protected function registerCommandSchedules(): void
+    {
+        $this->scheduleTenantCommand('demo:tenant-only');
+    }
+}
+PHP);
+
+    require_once $path;
+    $originalTenancy = config('tenancy.enabled');
+
+    try {
+        config(['tenancy.enabled' => false]);
+        $standaloneProvider = new TenantScheduledModuleServiceProvider($this->app);
+        $standaloneProvider->register();
+        $standaloneProvider->callBootedCallbacks();
+
+        $standaloneEvents = resolve(Schedule::class)->events();
+        $standaloneEvent = end($standaloneEvents);
+        expect($standaloneEvent->command)->toContain('demo:tenant-only')
+            ->not->toContain('tenant ');
+
+        config(['tenancy.enabled' => true]);
+        $tenantProvider = new TenantScheduledModuleServiceProvider($this->app);
+        $tenantProvider->register();
+        $tenantProvider->callBootedCallbacks();
+
+        $tenantEvents = resolve(Schedule::class)->events();
+        $tenantEvent = end($tenantEvents);
+        expect($tenantEvent->command)->toContain("--module='TenantScheduledModule'")
+            ->and($tenantEvent->filtersPass($this->app))->toBeTrue();
+
+        $command = new TenantOnlyCommand;
+        expect(app()->call([$command, 'handle']))->toBe(1);
+
+        tenancy()->tenant = new Tenant;
+        expect($tenantEvent->filtersPass($this->app))->toBeFalse();
+    } finally {
+        tenancy()->tenant = null;
+        config(['tenancy.enabled' => $originalTenancy]);
+        deleteFakeModule('TenantScheduledModule');
     }
 });

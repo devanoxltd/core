@@ -193,12 +193,20 @@ it('returns module seeders', function (): void {
     createFakeModule('SeederMod', ['id' => 'seeder-id'], true, [
         'Database' . DIRECTORY_SEPARATOR . 'Seeders',
     ]);
+    createFakeModule('TenantOnlySeederMod', ['id' => 'tenant-seeder-id', 'availability' => 'tenant'], true, [
+        'Database' . DIRECTORY_SEPARATOR . 'Seeders',
+    ]);
 
     $seederPath = Module::pathFor('SeederMod', 'seeders') . DIRECTORY_SEPARATOR . 'DatabaseSeeder.php';
     File::ensureDirectoryExists(dirname($seederPath));
     File::put($seederPath, "<?php\nnamespace Modules\\SeederMod\\Database\\Seeders;\nclass DatabaseSeeder {}\n");
 
-    expect(Module::seeders())->toContain('Modules\\SeederMod\\Database\\Seeders\\DatabaseSeeder');
+    $tenantSeederPath = Module::pathFor('TenantOnlySeederMod', 'seeders') . DIRECTORY_SEPARATOR . 'DatabaseSeeder.php';
+    File::ensureDirectoryExists(dirname($tenantSeederPath));
+    File::put($tenantSeederPath, "<?php\nnamespace Modules\\TenantOnlySeederMod\\Database\\Seeders;\nclass DatabaseSeeder {}\n");
+
+    expect(Module::seeders())->toContain('Modules\\SeederMod\\Database\\Seeders\\DatabaseSeeder')
+        ->not->toContain('Modules\\TenantOnlySeederMod\\Database\\Seeders\\DatabaseSeeder');
 });
 
 it('returns correct path for components', function (): void {
