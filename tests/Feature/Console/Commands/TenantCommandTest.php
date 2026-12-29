@@ -48,6 +48,9 @@ it('executes command for all tenants when no specific tenant is provided', funct
     expect($status)->toBe(0)
         ->and($output)->toContain('Running command for tenant `Tenant 1` (id: 1)')
         ->and($output)->toContain('Running command for tenant `Tenant 2` (id: 2)');
+
+    expect(Artisan::call('tenant', ['artisanCommand' => 'env']))->toBe(0)
+        ->and(Artisan::output())->toContain('Running command for tenant `Tenant 1` (id: 1)');
 });
 
 it('executes command for specific tenant', function (): void {

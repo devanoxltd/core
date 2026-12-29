@@ -117,7 +117,7 @@ final class TenantCommand extends Command
         $this->info(__('core::tenancy.commands.run.executing', ['command' => $artisanCommand]));
         $this->info('----------------------------------------');
 
-        $result = Artisan::call($artisanCommand, outputBuffer: $this->output);
+        $result = Artisan::call($artisanCommand, outputBuffer: $this->output->getOutput());
 
         $this->info('----------------------------------------');
         $this->newLine();
