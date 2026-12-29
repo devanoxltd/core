@@ -391,7 +391,8 @@ PHP);
 
         $tenantEvents = resolve(Schedule::class)->events();
         $tenantEvent = end($tenantEvents);
-        expect($tenantEvent->command)->toContain("--module='TenantScheduledModule'")
+        $quote = DIRECTORY_SEPARATOR === '\\' ? '"' : "'";
+        expect($tenantEvent->command)->toContain("--module={$quote}TenantScheduledModule{$quote}")
             ->and($tenantEvent->filtersPass($this->app))->toBeTrue();
 
         $command = new TenantOnlyCommand;
