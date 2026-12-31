@@ -389,7 +389,11 @@ final class Tenancy
             $this->restoreConfig($this->centralConfig);
             $this->centralConfig = null;
         } else {
-            config(['tenancy.current' => null, 'database.default' => config('tenancy.database.central_connection', config('database.default'))]);
+            config(['tenancy.current' => null]);
+
+            if (config('tenancy.enabled', false) === true) {
+                config(['database.default' => config('tenancy.database.central_connection', config('database.default'))]);
+            }
         }
     }
 

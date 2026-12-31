@@ -332,6 +332,101 @@ public function down() { ' . Schema::class . '::dropIfExists(\'test_table\'); }
     assertCommandOutput('module:migrate', [], 0, ['Module migrations completed successfully']);
 });
 
+it('migrates enabled modules after their required modules', function (): void {
+    createFakeModule('Alpha', [
+        'id' => '00000000-0000-4000-8000-000000000001',
+        'requiredModules' => ['00000000-0000-4000-8000-000000000002'],
+    ], true, ['Database' . DIRECTORY_SEPARATOR . 'Migrations']);
+    createFakeModule('Beta', [
+        'id' => '00000000-0000-4000-8000-000000000002',
+        'requiredModules' => [' 00000000-0000-4000-8000-000000000003 '],
+    ], true, ['Database' . DIRECTORY_SEPARATOR . 'Migrations']);
+    createFakeModule('Gamma', [
+        'id' => '00000000-0000-4000-8000-000000000003',
+    ], true, ['Database' . DIRECTORY_SEPARATOR . 'Migrations']);
+    createFakeModule('Delta', [], true, ['Database' . DIRECTORY_SEPARATOR . 'Migrations']);
+
+    /** @var array<int, string> $migrated */
+    $migrated = [];
+
+    Artisan::command('migrate {--path=} {--force} {--database=?} {--pretend=?} {--seed=?} {--step=?}', function () use (&$migrated): int {
+        /** @var string $path */
+        $path = $this->option('path');
+        $migrated[] = basename(dirname($path, 2));
+
+        return 0;
+    });
+
+    $this->artisan('module:migrate', ['--force' => true])
+        ->assertSuccessful();
+
+    expect($migrated)->toBe(['Gamma', 'Beta', 'Alpha', 'Delta']);
+});
+
+it('migrates only the requested module and its dependencies once in dependency order', function (): void {
+    createFakeModule('Payments', ['id' => 'payments', 'requiredModules' => ['invoices', 'customers']], true);
+    createFakeModule('Invoices', ['id' => 'invoices', 'requiredModules' => [' CUSTOMERS ']], true);
+    createFakeModule('Customers', ['id' => 'customers'], true);
+    createFakeModule('Unrelated', ['id' => 'unrelated', 'requiredModules' => ['missing']], true);
+
+    $migrated = [];
+    Artisan::command('migrate {--path=} {--force} {--pretend}', function () use (&$migrated): int {
+        $migrated[] = [basename(dirname($this->option('path'), 2)), $this->option('pretend')];
+
+        return 0;
+    });
+
+    $this->artisan('module:migrate', ['module' => 'payments', '--pretend' => true])->assertSuccessful();
+
+    expect($migrated)->toBe([['Customers', true], ['Invoices', true], ['Payments', true]]);
+});
+
+it('rejects invalid dependencies before running any module migrations', function (string $required, string $message, bool $remainsEnabled): void {
+    createFakeModule('Accounts', ['id' => 'accounts'], true);
+    createFakeModule('Contracts', ['id' => 'contracts', 'requiredModules' => [$required]], true);
+    createFakeModule('Customers', ['id' => 'customers', 'requiredModules' => ['contracts']], true);
+    createFakeModule('Disabled', ['id' => 'disabled'], false);
+
+    Artisan::command('migrate {--path=} {--force}', function (): never {
+        throw new LogicException('Migration started before all dependencies were validated.');
+    });
+
+    assertCommandOutput('module:migrate', [], 1, [$message]);
+
+    expect(Module::isEnabled('Contracts'))->toBe($remainsEnabled);
+})->with([
+    'missing module' => ['missing', 'Contracts requires unavailable module ID missing', false],
+    'disabled module' => ['disabled', 'Contracts requires unavailable module ID disabled', false],
+    'self dependency' => ['contracts', 'Contracts -> Contracts', true],
+    'circular dependency' => ['customers', 'Contracts -> Customers -> Contracts', true],
+]);
+
+it('keeps the module enabled when a migration preview finds a missing dependency', function (): void {
+    createFakeModule('Contracts', ['id' => 'contracts', 'requiredModules' => ['customers']], true);
+
+    $this->artisan('module:migrate', ['module' => 'Contracts', '--pretend' => true])->assertFailed();
+
+    expect(Module::isEnabled('Contracts'))->toBeTrue();
+});
+
+it('rejects a central-only dependency of a requested tenant module', function (): void {
+    createFakeModule('Contracts', ['id' => 'contracts', 'requiredModules' => ['customers']], true);
+    createFakeModule('Customers', ['id' => 'customers', 'availability' => 'central'], true);
+
+    $tenant = new Tenant;
+    $tenant->id = 'test_tenant';
+    $tenant->config = ['database' => ['driver' => 'sqlite', 'database' => ':memory:']];
+    $tenant->setRelation('domains', new Collection);
+
+    tenancy()->run($tenant, function (): void {
+        assertCommandOutput('module:migrate', ['module' => 'Contracts'], 1, [
+            'Contracts requires unavailable module ID customers',
+        ], ['Migrating module']);
+    });
+
+    expect(Module::isEnabled('Contracts'))->toBeTrue();
+});
+
 it('reports no enabled modules for migrate', function (): void {
     createFakeModule('Disabled', ['id' => 'disabled'], false);
 

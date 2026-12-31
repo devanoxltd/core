@@ -32,7 +32,6 @@ use Illuminate\Console\Application as ConsoleApplication;
 use Illuminate\Console\Events\ArtisanStarting;
 use Illuminate\Console\Events\CommandStarting;
 use Illuminate\Console\Scheduling\Schedule;
-use Illuminate\Contracts\Foundation\Application;
 use Illuminate\Contracts\Http\Kernel;
 use Illuminate\Foundation\Console\AboutCommand;
 use Illuminate\Foundation\Http\Kernel as HttpKernel;
@@ -46,9 +45,11 @@ use Livewire\Livewire;
 use Livewire\Mechanisms\HandleComponents\ComponentContext;
 use ReflectionFunction;
 use RuntimeException;
+use Symfony\Component\Console\Input\ArgvInput;
 
 use function Devanox\Core\Helpers\isAppInstalled;
 use function Devanox\Core\Helpers\isLicenseValid;
+use function Devanox\Core\Helpers\tenancy;
 use function Devanox\Core\Helpers\tenant;
 
 final class CoreServiceProvider extends ServiceProvider
@@ -89,11 +90,14 @@ final class CoreServiceProvider extends ServiceProvider
     {
         $this->app->register(RouteServiceProvider::class);
 
-        $this->checkModulesCapabilities();
-
         $this->mergeConfigFrom(__DIR__ . '/../../config/core.php', $this->packageNameLower);
         $this->mergeConfigFrom(__DIR__ . '/../../config/tenancy.php', 'tenancy');
+        $this->loadTranslationsFrom(__DIR__ . '/../../lang', $this->packageNameLower);
 
+        Module::assertUniqueIds();
+
+        $this->app->singletonIf(Tenancy::class);
+        $this->app->singleton(Core::class);
         $this->app->register(TenantQueueServiceProvider::class);
 
         AboutCommand::add('Core', function (): array {
@@ -107,18 +111,14 @@ final class CoreServiceProvider extends ServiceProvider
             ];
         });
 
-        $this->app->singleton(Tenancy::class, fn (Application $app): Tenancy => new Tenancy);
-
-        $providers = Module::providers();
-
-        // Register module service providers
-        foreach ($providers as $provider) {
-            if (class_exists($provider)) {
-                $this->app->register($provider);
-            }
+        if (Module::missingRequirements() === []) {
+            $this->registerModuleProviders();
+        } elseif ($this->app->isBooted()) {
+            $this->resolveMissingRequirements();
+        } else {
+            // Disabling needs the deferred cache service and registered event listeners.
+            $this->booting($this->resolveMissingRequirements(...));
         }
-
-        $this->app->singleton(Core::class);
     }
 
     /**
@@ -140,10 +140,24 @@ final class CoreServiceProvider extends ServiceProvider
         $this->registerEventListeners();
     }
 
-    private function checkModulesCapabilities(): void
+    private function resolveMissingRequirements(): void
     {
-        Module::assertUniqueIds();
-        Module::assertRequirements();
+        if ($this->app->runningInConsole() && new ArgvInput()->hasParameterOption('--pretend', true)) {
+            Module::assertRequirements();
+        }
+
+        tenancy()->run(null, Module::disableModulesWithMissingRequirements(...));
+
+        $this->registerModuleProviders();
+    }
+
+    private function registerModuleProviders(): void
+    {
+        foreach (Module::providers() as $provider) {
+            if (class_exists($provider)) {
+                $this->app->register($provider);
+            }
+        }
     }
 
     private function registerMiddleware(): void
@@ -209,7 +223,6 @@ final class CoreServiceProvider extends ServiceProvider
 
         $this->loadViewsFrom(__DIR__ . '/../../resources/views', $this->packageNameLower);
 
-        $this->loadTranslationsFrom(__DIR__ . '/../../lang', $this->packageNameLower);
         $this->loadJsonTranslationsFrom(__DIR__ . '/../../lang');
 
         if (! tenant() instanceof Tenant) {

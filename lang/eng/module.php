@@ -6,7 +6,7 @@ return [
     'unavailable' => 'Module :module is unavailable in this context.',
     'central_only' => 'Manage installation licenses and module state from the central application.',
     'requirements_not_fulfilled' => 'Module :module cannot be enabled due to unmet requirements.',
-    'missing_required' => 'Module :module requires a module that is not installed. Required module ID: :required',
+    'missing_required' => 'Module :module was disabled because required module ID :required is missing or disabled.',
     'duplicate_id' => 'Module :module shares identifier :id with enabled module :other.',
     'matches_app_id' => 'Module :module cannot reuse application identifier :id.',
     'commands' => [
@@ -46,6 +46,8 @@ return [
             'confirm_production' => 'Application is in production! Do you wish to run module migrations?',
             'disabled' => 'Module :module is disabled. Cannot run migrations for a disabled module.',
             'none_enabled' => 'No enabled modules found to migrate.',
+            'circular_dependency' => 'Circular module dependency detected in :chain.',
+            'unavailable_dependency' => 'Module :module requires unavailable module ID :required. Check that it is installed, enabled and available in this context.',
             'migrating' => 'Migrating module: :module',
             'failed' => 'Migration failed for module :module.',
             'completed' => 'Module migrations completed successfully.',

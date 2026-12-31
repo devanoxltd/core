@@ -154,26 +154,49 @@ final class Module
 
     public static function assertRequirements(): void
     {
+        foreach (self::missingRequirements() as $module => $missingId) {
+            throw new RuntimeException(__('core::module.commands.migrate.unavailable_dependency', [
+                'module' => $module,
+                'required' => $missingId,
+            ]));
+        }
+    }
+
+    public static function disableModulesWithMissingRequirements(): void
+    {
+        foreach (self::missingRequirements() as $module => $missingId) {
+            self::disable($module);
+
+            Log::notice(__('core::module.missing_required', [
+                'module' => $module,
+                'required' => $missingId,
+            ]));
+        }
+    }
+
+    /** @return array<string, string> First missing dependency ID per enabled module. */
+    public static function missingRequirements(): array
+    {
         $modules = self::get()->where('enabled', true);
 
         /** @var array<int, string> $moduleIds */
         $moduleIds = $modules->pluck('id')->filter()->toArray();
+        $enabledIds = array_map(self::normalizeId(...), $moduleIds);
+        $missing = [];
 
         foreach ($modules as $module) {
-            $missing = array_diff(array_map(self::normalizeId(...), $module->config->requiredModules ?? []), array_map(self::normalizeId(...), $moduleIds));
+            foreach ($module->config->requiredModules ?? [] as $requiredId) {
+                $id = self::normalizeId($requiredId);
 
-            if ($missing !== []) {
-                $missingId = reset($missing);
+                if ($id === null || ! in_array($id, $enabledIds, true)) {
+                    $missing[$module->name] = $id ?? '';
 
-                $message = __('core::module.missing_required', [
-                    'module' => $module->name,
-                    'required' => $missingId,
-                ]);
-                Log::notice($message);
-
-                throw new RuntimeException($message);
+                    break;
+                }
             }
         }
+
+        return $missing;
     }
 
     public static function exist(string $module): bool
