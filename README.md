@@ -197,7 +197,9 @@ The package registers several global helper functions for convenience:
 The service provider automatically registers the following middleware to the HTTP kernel:
 - `Devanox\Core\Http\Middleware\InstallApp`: Ensures the application is installed before handling requests.
 
-If tenancy is enabled, it also prepends `PreventAccessFromCentralDomains` to protect tenant-specific routes from being accessed via central application domains.
+With tenancy enabled, an active tenant domain loads its tenant. An unregistered subdomain or custom domain serves the installed central application at the requested address. Generated links use the configured central host. Domains assigned to suspended tenants or marked inactive remain blocked.
+
+Core prepends `PreventAccessFromCentralDomains` to the middleware priority list. Routes using this middleware require an active tenant, so they return 404 on central and unregistered hosts.
 
 ### Blade & Livewire Components
 

@@ -94,6 +94,23 @@ it('lets requests through when app is installed', function (): void {
     });
 });
 
+it('serves the installed app with central links on an unregistered host', function (): void {
+    markAppInstalled();
+    License::query()->create(signedAttributes(['key' => 'app', 'status' => 'valid', 'purchase_at' => now(), 'last_checked_at' => now()]));
+    config(['tenancy.central_domains' => ['example.com']]);
+    Route::get('/home', static fn (): string => route('login'));
+
+    withNonTestingEnvironment(function (): void {
+        $this->get('https://missing.example.com/home')
+            ->assertOk()
+            ->assertContent('https://example.com/login');
+    });
+});
+
+it('does not expose the installer on an unregistered host', function (): void {
+    $this->get('https://unregistered.test/install')->assertNotFound();
+});
+
 it('redirects to install route when app is not installed', function (): void {
     withNonTestingEnvironment(function (): void {
         $request = Request::create('/');

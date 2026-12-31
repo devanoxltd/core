@@ -8,6 +8,7 @@ use Closure;
 use Devanox\Core\Contracts\Models\Tenant;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Route;
+use Illuminate\Support\Facades\URL;
 use Symfony\Component\HttpFoundation\Response;
 
 use function Devanox\Core\Helpers\isAppInstalled;
@@ -26,17 +27,28 @@ final class InstallApp
             abort_unless(! isAppInstalled() && License::isCentral($request), 404);
         }
 
+        $installed = app()->runningUnitTests() || isAppInstalled();
+
         if (config('tenancy.enabled') === true) {
             $tenancy = tenancy();
+            $host = $request->getHost();
 
-            if (! $tenancy->tenant instanceof Tenant) {
-                abort_unless($tenancy->isAppDomain($request->getHost()), 404);
-            } elseif (config('tenancy.current') !== null) {
-                abort_unless($tenancy->getTenantByDomain($request->getHost())?->getKey() === $tenancy->tenant->getKey(), 404);
+            if (config('tenancy.current') !== null) {
+                abort_unless($tenancy->tenant instanceof Tenant && $tenancy->getTenantByDomain($host)?->getKey() === $tenancy->tenant->getKey(), 404);
+            } elseif (! $tenancy->tenant instanceof Tenant && ! $tenancy->isAppDomain($host)) {
+                abort_unless($installed && $tenancy->isUnregisteredDomain($host), 404);
+
+                URL::useOrigin($tenancy->centralUrl());
+
+                try {
+                    return $next($request);
+                } finally {
+                    URL::useOrigin(null);
+                }
             }
         }
 
-        if (app()->runningUnitTests() || isAppInstalled() || $this->inAllowedRoutes($request)) {
+        if ($installed || $this->inAllowedRoutes($request)) {
             return $next($request);
         }
 

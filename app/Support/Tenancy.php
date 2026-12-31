@@ -11,6 +11,7 @@ use Devanox\Core\Enums\Domain\Type;
 use Devanox\Core\Enums\Tenant\Status;
 use Devanox\Core\Exceptions\TenantContextException;
 use Devanox\Core\Helpers\Configuration;
+use Devanox\Core\Models\Domain;
 use Devanox\Core\Models\Tenant;
 use Exception;
 use Illuminate\Auth\AuthManager;
@@ -123,6 +124,17 @@ final class Tenancy
     public function tenantDomain(string $hostname): string
     {
         return $this->isAppSubdomain($hostname) ? Str::beforeLast($hostname, '.' . $this->appDomain($hostname)) : $hostname;
+    }
+
+    public function isUnregisteredDomain(string $hostname): bool
+    {
+        /** @var class-string<Model&DomainContract> $domainClass */
+        $domainClass = config('tenancy.models.domain', Domain::class);
+
+        return $domainClass::query()
+            ->where('domain', $this->tenantDomain($hostname))
+            ->where('type', $this->isAppSubdomain($hostname) ? Type::Subdomain : Type::Domain)
+            ->doesntExist();
     }
 
     public function getTenantByDomain(string $domain): ?TenantContract
