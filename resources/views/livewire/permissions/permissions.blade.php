@@ -6,13 +6,13 @@
                 <x-ui.data.table.th>
                     @lang('core::install.steps.permissions.table.name')
                 </x-ui.data.table.th>
-                <x-ui.data.table.th class="text-right">
+                <x-ui.data.table.th class="text-end">
                     @lang('core::install.steps.permissions.table.current')
                 </x-ui.data.table.th>
-                <x-ui.data.table.th class="text-right">
+                <x-ui.data.table.th class="text-end">
                     @lang('core::install.steps.permissions.table.required')
                 </x-ui.data.table.th>
-                <x-ui.data.table.th class="text-right">
+                <x-ui.data.table.th class="text-end">
                     @lang('core::install.steps.permissions.table.status')
                 </x-ui.data.table.th>
             </x-ui.data.table.tr>
@@ -23,14 +23,14 @@
                 <x-ui.data.table.td class="font-medium whitespace-nowrap">
                     {{ $permission['folder'] }}
                 </x-ui.data.table.td>
-                <x-ui.data.table.td class="text-right font-medium whitespace-nowrap">
+                <x-ui.data.table.td class="text-end font-medium whitespace-nowrap">
                     {{ $permission['current'] }}
                 </x-ui.data.table.td>
-                <x-ui.data.table.td class="text-right font-medium whitespace-nowrap">
+                <x-ui.data.table.td class="text-end font-medium whitespace-nowrap">
                     {{ $permission['required'] }}
                 </x-ui.data.table.td>
                 <x-ui.data.table.td>
-                    <div class="flex items-center justify-end space-x-1.5">
+                    <div class="flex items-center justify-end gap-1.5">
                         @if ($permission['status'])
                             <x-ui.icon name="solid.check" class="size-4 text-green-500 dark:text-green-400" />
                         @else

@@ -6,7 +6,7 @@
                 <x-ui.data.table.th>
                     @lang('core::install.steps.requirements.table.name')
                 </x-ui.data.table.th>
-                <x-ui.data.table.th class="text-right">
+                <x-ui.data.table.th class="text-end">
                     @lang('core::install.steps.requirements.table.status')
                 </x-ui.data.table.th>
             </x-ui.data.table.tr>
@@ -22,7 +22,7 @@
                         @else
                             <x-ui.form.button
                                 aria-label="{{ __('core::install.steps.requirements.table.refresh_requirements', ['name' => $requirement['name']]) }}"
-                                class="mr-1"
+                                class="me-1"
                                 color="gray"
                                 size="xs"
                                 wire:click="checkRequirements"
