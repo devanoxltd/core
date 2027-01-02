@@ -98,7 +98,7 @@ it('creates a module license on successful verification', function (): void {
         ->and($response->status)->toBe('success');
 });
 
-it('prefers local module name, updates existing license in place, and deactivates previous key', function (): void {
+it('prefers local module name, updates existing license in place, without releasing the previous issuer seat', function (): void {
     License::query()->create([
         'key' => 'old-key',
         'status' => 'valid',
@@ -126,7 +126,6 @@ it('prefers local module name, updates existing license in place, and deactivate
                 'offline_token' => ['token' => $token],
             ],
         ]), 200, ['Content-Type' => 'application/json']),
-        $serverUrl . '/api/license/deactivate' => Http::response(['status' => 'success'], 200),
     ]);
 
     [$license] = App::verifyLicense('new-key', TEST_MODULE_ID, 'LocalFolder');
@@ -139,8 +138,9 @@ it('prefers local module name, updates existing license in place, and deactivate
         ->and($license->grace_until?->toDateString())->toBe(now()->addMonth()->addWeek()->toDateString())
         ->and($license->signature)->toBe($token);
 
-    Http::assertSent(fn ($request): bool => $request->url() === $serverUrl . '/api/license/deactivate'
-        && $request['license'] === 'old-key'
+    Http::assertSentCount(1);
+    Http::assertSent(fn ($request): bool => $request->url() === $serverUrl . '/api/license/verify'
+        && $request['license'] === 'new-key'
         && $request['module_id'] === TEST_MODULE_ID);
 });
 
@@ -222,10 +222,7 @@ it('verifies offline tokens across active and previous rollover public keys and 
         ->and($verify->invoke(null, 'invalid.token', $newPublicKey, 'kid-new', $previousKeys, TEST_APP_ID, null, 'example.com'))->toBeNull();
 });
 
-it('covers offline token validation edge cases and deactivate failure fallback', function (): void {
-    Http::fake(static fn (): never => throw new RuntimeException('network down'));
-    expect(App::deactivateLicenseKey('any-key'))->toBeFalse();
-
+it('covers offline token validation edge cases', function (): void {
     $pair = sodium_crypto_sign_keypair();
     $secretKey = sodium_crypto_sign_secretkey($pair);
     $publicKey = base64_encode(sodium_crypto_sign_publickey($pair));
@@ -282,7 +279,7 @@ it('allows reusing the same license key across multiple modules without overwrit
         ->and(License::query()->where('key', 'DEV-SHARED-MODULE-KEY')->count())->toBe(2);
 });
 
-it('keeps a shared domain seat until the last module changes keys', function (): void {
+it('keeps issuer seats untouched when every local module changes keys', function (): void {
     createFakeModule('Reports', ['id' => TEST_MODULE_ID]);
     createFakeModule('Billing', ['id' => TEST_SUBJECT]);
 
@@ -295,7 +292,6 @@ it('keeps a shared domain seat until the last module changes keys', function ():
 
     Http::fake([
         LicenseConfig::serverUrl() . '/api/license/verify' => Http::sequence()->push(signedResponse('replacement-a', TEST_MODULE_ID))->push(signedResponse('replacement-b', TEST_SUBJECT)),
-        LicenseConfig::serverUrl() . '/api/license/deactivate' => Http::response(['status' => 'success']),
     ]);
 
     App::verifyLicense('replacement-a', TEST_MODULE_ID, 'Reports');
@@ -303,9 +299,8 @@ it('keeps a shared domain seat until the last module changes keys', function ():
     expect(License::query()->isModule('Billing')->firstOrFail()->key)->toBe('shared');
 
     App::verifyLicense('replacement-b', TEST_SUBJECT, 'Billing');
-    Http::assertSentCount(3);
-    Http::assertSent(fn ($request): bool => $request->url() === LicenseConfig::serverUrl() . '/api/license/deactivate'
-        && $request['license'] === 'shared' && $request['module_id'] === TEST_SUBJECT);
+    Http::assertSentCount(2);
+    Http::assertNotSent(fn ($request): bool => $request->url() !== LicenseConfig::serverUrl() . '/api/license/verify');
 });
 
 it('preserves the current seat when a replacement response cannot authorize access', function (array $data): void {
@@ -384,9 +379,11 @@ it('rejects incomplete or inconsistent response metadata even with a valid certi
 
 it('invalidates released seats and leaves the scheduler idle until explicit activation', function (): void {
     $license = License::query()->create(signedAttributes(['key' => 'release', 'status' => 'valid', 'last_checked_at' => now()]));
-    Http::fakeSequence()->push([], 503)->push(['status' => 'success']);
-    expect(App::deactivateLicenseKey('release'))->toBeFalse()->and($license->refresh()->isValid())->toBeTrue()
-        ->and(App::deactivateLicenseKey('release'))->toBeTrue()->and($license->refresh()->isValid())->toBeFalse()
+    Http::fakeSequence()->push([], 503)->push(['status' => 'error', 'message' => 'Released'], 403);
+    $this->artisan('devanox:license-check', ['--force' => true])->assertFailed();
+    expect($license->refresh()->isValid())->toBeTrue();
+    $this->artisan('devanox:license-check', ['--force' => true])->assertFailed();
+    expect($license->refresh()->isValid())->toBeFalse()
         ->and($license->needsRefresh())->toBeFalse();
     $this->artisan('devanox:license-check', ['--force' => true])->assertSuccessful();
     Http::assertSentCount(2);

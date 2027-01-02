@@ -815,7 +815,7 @@ it('migrates module with tenant migrations', function (): void {
     expect(fn () => Module::disable('TenantMigrateSpecific'))->toThrow(RuntimeException::class, 'central application')
         ->and(fn () => Module::enable('TenantMigrateSpecific'))->toThrow(RuntimeException::class, 'central application')
         ->and(fn (): array => App::verifyLicense('not-submitted'))->toThrow(Exception::class, 'central application')
-        ->and(App::deactivateLicenseKey('not-submitted'))->toBeFalse()
+        ->and(method_exists(App::class, 'deactivateLicenseKey'))->toBeFalse()
         ->and(Module::isEnabled('TenantMigrateSpecific'))->toBeTrue();
     $this->artisan('devanox:license-check')->assertFailed();
     Http::assertNothingSent();
@@ -977,3 +977,36 @@ it('skips uninstalled modules and licenses concurrently replaced before acquirin
     Http::assertNothingSent();
     expect($record->refresh()->revision)->toBe(1);
 });
+
+it('drops module access on the first due retry after an offline seat was transferred', function (string $denial): void {
+    $this->freezeTime();
+    createFakeModule('Reports', ['id' => TEST_MODULE_ID]);
+    $license = License::query()->create(signedAttributes([
+        'key' => 'moved', 'module_name' => 'Reports', 'is_module' => true, 'status' => 'valid',
+        'last_checked_at' => now(), 'signature' => signedTestCertificate('moved', TEST_MODULE_ID, ['features' => ['reports']]),
+    ]));
+    $original = $license->signature;
+    Http::fake([LicenseConfig::serverUrl() . '/api/license/verify' => Http::sequence()
+        ->push(['status' => 'error'], 503)
+        ->push(['status' => 'success', 'data' => ['status' => $denial]])]);
+
+    $this->artisan('devanox:license-check', ['--force' => true])->assertFailed();
+    expect($license->refresh()->signature)->toBe($original)
+        ->and($license->verifiedFeatures())->toBe(['reports'])
+        ->and(License::isValidLicense('Reports'))->toBeTrue();
+    $due = $license->refresh_after;
+    $this->travelTo($due->copy()->subSecond());
+    $this->artisan('devanox:license-check')->assertSuccessful();
+    Http::assertSentCount(1);
+
+    $this->travelTo($due);
+    $this->artisan('devanox:license-check')->assertFailed();
+    expect($license->refresh()->signature)->toBeNull()
+        ->and($license->refresh_after)->toBeNull()
+        ->and($license->verifiedFeatures())->toBe([])
+        ->and(License::isValidLicense('Reports'))->toBeFalse();
+    $this->travel(2)->days();
+    $this->artisan('devanox:license-check', ['--force' => true])->assertSuccessful();
+    Http::assertSentCount(2);
+    Http::assertNotSent(static fn (Request $request): bool => $request['refresh'] !== true || $request['activation_id'] !== 1);
+})->with(['released', 'revoked', 'invalid_activation']);

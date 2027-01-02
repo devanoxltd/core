@@ -13,7 +13,6 @@ use Illuminate\Http\Client\Response;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Str;
-use Throwable;
 
 final class App
 {
@@ -54,7 +53,6 @@ final class App
             $query = $localModuleName === null ? License::query()->isCore() : License::query()->isModule($localModuleName);
             $license = $query->first() ?? new License;
             $previousKey = $license->exists ? $license->key : null;
-            $previousSeat = $license->activation_id;
             $response = Http::acceptJson()->withoutRedirecting()->timeout(10)
                 ->post(LicenseConfig::serverUrl() . '/api/license/verify', [
                     'application_id' => mb_strtolower($appId),
@@ -82,11 +80,6 @@ final class App
                 throw new Exception(__('core::app.exception.error'));
             }
 
-            if (is_string($previousKey) && $previousKey !== '' && $previousKey !== $licenseKey
-                && ! License::query()->where('key', $previousKey)->exists()) {
-                self::deactivateLicenseKey($previousKey, $moduleId, $previousSeat);
-            }
-
             return [$license->refresh(), $result];
         });
 
@@ -96,7 +89,7 @@ final class App
     public static function isDenial(Response $response): bool
     {
         return (in_array($response->status(), [403, 404], true) && $response->json('status') === 'error')
-            || ($response->successful() && in_array($response->json('data.status'), ['invalid', 'suspended', 'revoked', 'expired'], true));
+            || ($response->successful() && in_array($response->json('data.status'), ['invalid', 'invalid_activation', 'released', 'suspended', 'revoked', 'expired'], true));
     }
 
     public static function storeVerification(License $license, object $data, bool $refresh): bool
@@ -147,45 +140,6 @@ final class App
         Cache::forget('license.valid.' . ($license->module_name ?? 'core'));
 
         return true;
-    }
-
-    /**
-     * Release an active seat on the license server for the given key (best-effort).
-     */
-    public static function deactivateLicenseKey(string $licenseKey, int|string|null $moduleId = null, ?int $activationId = null): bool
-    {
-        if (tenant() instanceof Tenant) {
-            return false;
-        }
-
-        try {
-            $records = License::query()->where('key', $licenseKey)->get();
-            $activationId ??= $records->first()?->activation_id;
-            $response = Http::acceptJson()
-                ->withoutRedirecting()
-                ->timeout(10)
-                ->post(LicenseConfig::serverUrl() . '/api/license/deactivate', [
-                    'application_id' => config('app.id'),
-                    'activation_id' => $activationId,
-                    'module_id' => $moduleId,
-                    'license' => $licenseKey,
-                    'domain' => self::resolveDomain(),
-                ]);
-
-            if ((! $response->successful() || $response->json('status') !== 'success') && ! self::isDenial($response)) {
-                return false;
-            }
-
-            foreach ($records as $record) {
-                if ($record->activation_id === $activationId) {
-                    $record->invalidate();
-                }
-            }
-
-            return true;
-        } catch (Throwable) {
-            return false;
-        }
     }
 
     /**
